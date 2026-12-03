@@ -1,0 +1,441 @@
+---
+title: "Odesílání push notifikací"
+sidebarTitle: "Push notifikace"
+description: "Posílejte push notifikace do aplikací pro Android, iOS a do PWA přes kanál push v JSON API v2: nahrajte přístupové údaje FCM, APNs nebo Web Push, odešlete notifikaci se záložní SMS a hlaste z aplikace stav doručení."
+---
+
+Kanál `push` doručí notifikaci do vaší mobilní aplikace (Android, iOS) nebo do PWA. Notifikace se posílá přes Firebase Cloud Messaging (FCM), Apple Push Notification service (APNs) nebo nativní Web Push — s přístupovými údaji, které jednou nahrajete ke svému účtu. Pokud notifikace nedorazí, multikanálové `flow` pošle místo ní SMS.
+
+## Předpoklady
+
+- Aplikace pro Android, iOS nebo PWA, která se umí přihlásit k odběru push notifikací.
+- Přístupové údaje k push službě: JSON servisního účtu z Firebase, autentizační klíč APNs (`.p8`), nebo nic — klíče pro Web Push vám vygenerujeme.
+- API klíč SmsManager. Přístupové údaje nahrává klíč se scope `full` nebo `rest-api`.
+- Základní URL pro odesílání: `https://api.smsmngr.com/v2`
+- Základní URL pro správu účtu: `https://rest-api.smsmngr.com/v1`
+- Hlavička autentizace: `x-api-key: YOUR_API_KEY`
+
+<Warning>
+  API klíč patří jen na váš server. Nikdy ho nevkládejte do mobilní aplikace, PWA ani service workeru. Aplikace volá jediný endpoint — `POST /push/status` — a ten API klíč nevyžaduje.
+</Warning>
+
+---
+
+<Steps>
+  <Step title="Nahrajte přístupové údaje aplikace">
+    Přístupové údaje nahrajte jednou přes `POST /v1/push/credentials` v REST API. Patří **odesílateli** — jedné aplikaci, kterou pojmenujete například jejím bundle ID `com.example.app`. Jeden odesílatel může mít údaje pro FCM, APNs i Web Push (verze téže aplikace pro Android, iOS a web). Pro každou platformu pošlete samostatný požadavek.
+
+    <Tabs>
+      <Tab title="FCM (Android, PWA s Firebase)">
+        V konzoli Firebase otevřete **Project settings** → **Service accounts** a klikněte na **Generate new private key**. Stažený JSON pošlete beze změny v poli `service_account` — jako objekt, nebo jako JSON řetězec.
+
+        ```bash cURL
+        curl -X POST https://rest-api.smsmngr.com/v1/push/credentials \
+          -H "x-api-key: YOUR_API_KEY" \
+          -H "Content-Type: application/json" \
+          -d '{
+            "platform": "fcm",
+            "sender": "com.example.app",
+            "service_account": {
+              "type": "service_account",
+              "project_id": "my-app-12345",
+              "private_key": "-----BEGIN PRIVATE KEY-----\nYOUR_PRIVATE_KEY\n-----END PRIVATE KEY-----\n",
+              "client_email": "firebase-adminsdk-abc12@my-app-12345.iam.gserviceaccount.com"
+            }
+          }'
+        ```
+      </Tab>
+      <Tab title="APNs (iOS)">
+        V Apple Developer otevřete **Certificates, Identifiers & Profiles** → **Keys** a vytvořte autentizační klíč (`.p8`). Pošlete jeho obsah, jeho Key ID, své Team ID a bundle ID aplikace. Podporujeme jen autentizaci tokenem, certifikáty `.p12` ne.
+
+        ```bash cURL
+        curl -X POST https://rest-api.smsmngr.com/v1/push/credentials \
+          -H "x-api-key: YOUR_API_KEY" \
+          -H "Content-Type: application/json" \
+          -d '{
+            "platform": "apns",
+            "sender": "com.example.app",
+            "key_id": "ABC123DEFG",
+            "team_id": "DEF123GHIJ",
+            "bundle_id": "com.example.app",
+            "environment": "production",
+            "private_key": "-----BEGIN PRIVATE KEY-----\nYOUR_P8_KEY\n-----END PRIVATE KEY-----"
+          }'
+        ```
+
+        Pro buildy z App Store a TestFlightu nastavte `environment` na `production`. Pro buildy nainstalované z Xcode použijte `development`.
+      </Tab>
+      <Tab title="Web Push (PWA bez Firebase)">
+        Pošlete jen `subject` — adresu `mailto:` nebo URL `https:`, na které vás mohou push služby kontaktovat. Pár klíčů VAPID vygenerujeme za vás. Existující pár můžete naimportovat v polích `public_key` a `private_key`.
+
+        ```bash cURL
+        curl -X POST https://rest-api.smsmngr.com/v1/push/credentials \
+          -H "x-api-key: YOUR_API_KEY" \
+          -H "Content-Type: application/json" \
+          -d '{
+            "platform": "webpush",
+            "sender": "com.example.app",
+            "subject": "mailto:dev@example.com"
+          }'
+        ```
+
+        Odpověď obsahuje veřejný klíč VAPID. Vaše PWA ho předá do `PushManager.subscribe()` jako `applicationServerKey`.
+
+        ```json Odpověď
+        {
+          "success": true,
+          "platform": "webpush",
+          "sender": "com.example.app",
+          "public_key": "BJy-ArPuXCYMb6SxER7fQMFOYgnpgNg6rgHWMD_NhK9RmO0TcJcJQza8Zm54rDQeVKmB_KAv1Ux0EgBfzLVqdn0"
+        }
+        ```
+      </Tab>
+    </Tabs>
+
+    <Note>
+      Nové přístupové údaje začnou platit přibližně do 5 minut. Údaje ověřujeme jen lokálně (formát a typ klíče), proti Firebase ani Applu je netestujeme. Neplatný klíč se proto může projevit až při odesílání.
+    </Note>
+  </Step>
+  <Step title="Získejte push tokeny">
+    Aplikace se přihlásí k odběru notifikací a pošle svůj token na váš backend. Uložte ho tam spolu s telefonním číslem uživatele. Při odesílání ho uvedete v objektu příjemce (`to`):
+
+    | Pole v `to` | Push služba | Hodnota |
+    | --- | --- | --- |
+    | `push_fcm` | FCM | Registrační token Firebase Cloud Messaging — aplikace pro Android, aplikace pro iOS s Firebase nebo PWA s Firebase JS SDK (`getToken()`). |
+    | `push_apns` | APNs | Device token aplikace pro iOS převedený na hex řetězec. |
+    | `push_web` | Web Push | Odběr PWA: `PushSubscription.toJSON()` zakódovaný jako base64url. |
+
+    V PWA bez Firebase vytvoříte hodnotu `push_web` takto:
+
+    ```js Přihlášení k odběru v PWA
+    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: VAPID_PUBLIC_KEY });
+    const push_web = btoa(JSON.stringify(sub.toJSON())).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+    ```
+
+    Veřejný klíč VAPID načtěte na serveru přes `GET /v1/push/credentials` a vložte ho do buildu PWA. Přijímáme jen endpointy push služeb prohlížečů (`fcm.googleapis.com`, `updates.push.services.mozilla.com`, `*.push.apple.com`, `*.notify.windows.com`).
+  </Step>
+  <Step title="Odešlete push notifikaci">
+    Ze svého serveru odešlete zprávu s krokem `push` ve `flow` a s tokeny v `to`. V `sender` kroku uveďte aplikaci. Pole `sender` je u kroku `push` povinné — odesílatel z kořenového objektu se pro push nepoužije.
+
+    ```json Tělo požadavku
+    {
+      "to": [
+        { "push_fcm": "fMEP0vJqS0yGq7bH4mZxQ1:APA91bE7cRk2..." }
+      ],
+      "flow": [
+        {
+          "push": {
+            "sender": "com.example.app",
+            "title": "Stav objednávky",
+            "body": "Vaše objednávka byla odeslána",
+            "data": { "order_id": "ORD-1001" }
+          }
+        }
+      ]
+    }
+    ```
+
+    ```bash cURL
+    curl -X POST https://api.smsmngr.com/v2/message \
+      -H "x-api-key: YOUR_API_KEY" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "to": [
+          { "push_fcm": "fMEP0vJqS0yGq7bH4mZxQ1:APA91bE7cRk2..." }
+        ],
+        "flow": [
+          {
+            "push": {
+              "sender": "com.example.app",
+              "title": "Stav objednávky",
+              "body": "Vaše objednávka byla odeslána",
+              "data": { "order_id": "ORD-1001" }
+            }
+          }
+        ]
+      }'
+    ```
+
+    Notifikace jde na všechny push tokeny příjemce. Jeden objekt v `to` nese nejvýše jeden token pro každou push službu. Chcete-li zasáhnout více zařízení se stejnou službou, pošlete jeden objekt na zařízení.
+  </Step>
+  <Step title="Přidejte záložní SMS">
+    Za krok `push` přidejte krok `sms` a do `to` doplňte `phone_number`. V kroku `push` nastavte `ttl` (v minutách) a `ttl_condition`.
+
+    ```json Tělo požadavku
+    {
+      "to": [
+        {
+          "phone_number": "420777123456",
+          "push_fcm": "fMEP0vJqS0yGq7bH4mZxQ1:APA91bE7cRk2..."
+        }
+      ],
+      "body": "Vaše objednávka byla odeslána",
+      "flow": [
+        {
+          "push": {
+            "sender": "com.example.app",
+            "title": "Stav objednávky",
+            "ttl": 5,
+            "ttl_condition": "delivered"
+          }
+        },
+        {
+          "sms": {
+            "sender": "MujObchod"
+          }
+        }
+      ]
+    }
+    ```
+
+    Pokud notifikaci nejde push službě vůbec předat, SMS odejde okamžitě. Pokud aplikace do 5 minut nenahlásí stav `delivered`, SMS odejde po vypršení TTL. Jak stav hlásit, popisuje sekce [Hlášení stavu z aplikace](#hlášení-stavu-z-aplikace).
+  </Step>
+</Steps>
+
+---
+
+## Odesílatelé a přístupové údaje
+
+Odesílatel je jedna aplikace. Máte-li více aplikací, zaregistrujte pro každou vlastního odesílatele. Prvním nahráním údajů se odesílatel zaregistruje. Opětovné nahrání nahradí údaje dané platformy.
+
+S push odesílateli hlavního klíče mohou posílat i podřízené klíče, které sdílejí jeho odesílatele. Přístupové údaje sdíleného odesílatele mění jen hlavní klíč.
+
+Seznam odesílatelů a jejich nastavených platforem vrací `GET /v1/push/credentials`. Privátní klíče se nikdy nevracejí.
+
+```bash cURL — seznam odesílatelů
+curl https://rest-api.smsmngr.com/v1/push/credentials \
+  -H "x-api-key: YOUR_API_KEY"
+```
+
+```json Odpověď
+{
+  "success": true,
+  "senders": [
+    {
+      "sender": "com.example.app",
+      "shared": false,
+      "fcm": {
+        "project_id": "my-app-12345",
+        "client_email": "firebase-adminsdk-abc12@my-app-12345.iam.gserviceaccount.com",
+        "updated_at": "2026-11-02T09:15:00.000Z"
+      },
+      "apns": null,
+      "webpush": {
+        "subject": "mailto:dev@example.com",
+        "public_key": "BJy-ArPuXCYMb6SxER7fQMFOYgnpgNg6rgHWMD_NhK9RmO0TcJcJQza8Zm54rDQeVKmB_KAv1Ux0EgBfzLVqdn0",
+        "updated_at": "2026-11-02T09:25:00.000Z"
+      }
+    }
+  ]
+}
+```
+
+Údaje smažete přes `DELETE /v1/push/credentials`. S polem `platform` smažete jen jednu platformu, bez něj celého odesílatele. Notifikace s tímto odesílatelem pak přibližně do 5 minut začnou selhávat.
+
+```bash cURL — smazání údajů APNs
+curl -X DELETE https://rest-api.smsmngr.com/v1/push/credentials \
+  -H "x-api-key: YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "sender": "com.example.app",
+    "platform": "apns"
+  }'
+```
+
+<Warning>
+  Výměna páru klíčů VAPID zneplatní stávající odběry Web Push. Uživatelé se pak musí přihlásit k odběru znovu.
+</Warning>
+
+---
+
+## Obsah notifikace
+
+Titulek nastavíte v `title` a text v `body` kroku `push`. Když `body` v kroku chybí, použije se `body` z kořenového objektu. Vlastní data pro aplikaci pošlete v objektu `data`.
+
+Každá notifikace nese naše `message_id`. Aplikace ho potřebuje k hlášení stavu. Klíč `message_id` je proto v `data` vyhrazený.
+
+| Push služba | Kde aplikace najde `message_id` | Vlastní `data` |
+| --- | --- | --- |
+| FCM | `data.message_id` | V `data`. Všechny hodnoty se převedou na řetězce. |
+| APNs | Klíč `message_id` na nejvyšší úrovni vedle `aps` | Klíče se přidají na nejvyšší úroveň payloadu vedle `aps`. |
+| Web Push | `message_id` v JSON payloadu | V poli `data` JSON payloadu. |
+
+U nativního Web Push je payload vždy jen JSON pro service worker: `{title, body, icon, image, url, tag, data, message_id}`. Notifikaci musí service worker zobrazit sám přes `showNotification()`.
+
+Další pole kroku `push` platí jen pro některé push služby:
+
+| Pole | Push služba | Význam |
+| --- | --- | --- |
+| `platform` | všechny | Pošle notifikaci jen na token jedné služby: `fcm` (`android`), `apns` (`ios`) nebo `webpush` (`web`). Když pro ni příjemce token nemá, krok selže. |
+| `priority` | všechny | `high` (výchozí) nebo `normal`. |
+| `image` | FCM, Web Push | URL obrázku zobrazeného v notifikaci. |
+| `data_only` | FCM | Pošle zprávu jen s daty, bez bloku `notification`. `title`, `body` a `image` přijdou v `data` a notifikaci zobrazí sama aplikace. |
+| `badge` | APNs | Číslo na ikoně aplikace. Hodnota `0` odznak odstraní. |
+| `sound` | APNs | Název zvukového souboru. Výchozí `default` přehraje systémový zvuk, `false` pošle notifikaci bez zvuku. |
+| `mutable_content` | APNs | Ve výchozím stavu zapnuté. Spouští vaši Notification Service Extension, kterou potřebujete k hlášení `delivered` z iOS. |
+| `icon`, `url`, `tag` | Web Push | Ikona notifikace, URL otevíraná po kliknutí a tag, pod kterým novější notifikace nahradí starší. |
+
+Úplný seznam polí najdete u endpointu `POST /message` v [referenci JSON API v2](/api-reference/json-v2/overview).
+
+---
+
+## Hlášení stavu z aplikace
+
+Stavy `delivered`, `seen` a `clicked` známe jen tehdy, když je nahlásí vaše aplikace. Aplikace nebo service worker je hlásí na `POST /push/status`:
+
+- `delivered` — notifikace dorazila do zařízení,
+- `read` — uživatel viděl obsah v aplikaci (ve webhooku se hlásí jako `seen`),
+- `clicked` — uživatel na notifikaci klepl.
+
+Endpoint se volá **bez API klíče**. Notifikaci identifikuje jen `message_id` z jejího payloadu.
+
+```bash cURL
+curl -X POST https://api.smsmngr.com/v2/push/status \
+  -H "Content-Type: application/json" \
+  -d '{
+    "message_id": "0d9c4f1e-7a7b-4c43-9a55-2f0e8a4d1b6c",
+    "status": "delivered"
+  }'
+```
+
+Na platné tělo požadavku odpovíme vždy `202`. Hlášení zpracujeme asynchronně. Neznámá `message_id` a návrat do nižšího stavu (například `delivered` po `clicked`) tiše ignorujeme. Volitelné pole `timestamp` nese Unix čas události v sekundách.
+
+Odkud stav hlásit:
+
+| Platforma | `delivered` | `clicked` |
+| --- | --- | --- |
+| iOS | Z Notification Service Extension (`didReceive(_:withContentHandler:)`). | Z `userNotificationCenter(_:didReceive:withCompletionHandler:)` po klepnutí na notifikaci. |
+| Android | Z `FirebaseMessagingService.onMessageReceived`. | Z aktivity otevřené klepnutím na notifikaci. |
+| PWA | Z události `push` v service workeru, uvnitř `event.waitUntil(...)`. | Z události `notificationclick`. |
+
+Stav `read` nahlaste, když aplikace zobrazí obsah notifikace uživateli.
+
+<Note>
+  Na Androidu jdou notifikace aplikace běžící na pozadí rovnou do systémové lišty a `onMessageReceived` se nezavolá. Pro hlášení doručení na pozadí nastavte v kroku `push` `data_only: true` a notifikaci zobrazte v `onMessageReceived` sami.
+</Note>
+
+Endpoint má povolený CORS, takže ho service worker nebo webová stránka volá přímo. Příklad service workeru pro nativní Web Push:
+
+```js Service worker
+const STATUS_URL = 'https://api.smsmngr.com/v2/push/status';
+
+function report(message_id, status) {
+  return fetch(STATUS_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message_id, status })
+  }).catch(() => {});
+}
+
+self.addEventListener('push', (event) => {
+  const msg = event.data.json(); // {title, body, icon, image, url, tag, data, message_id}
+  event.waitUntil(Promise.all([
+    self.registration.showNotification(msg.title, {
+      body: msg.body,
+      icon: msg.icon,
+      image: msg.image,
+      tag: msg.tag,
+      data: { url: msg.url, message_id: msg.message_id }
+    }),
+    report(msg.message_id, 'delivered')
+  ]));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const { url, message_id } = event.notification.data || {};
+  event.waitUntil(Promise.all([
+    report(message_id, 'clicked'),
+    url ? clients.openWindow(url) : Promise.resolve()
+  ]));
+});
+```
+
+---
+
+## Stavy ve webhooku a neplatné tokeny
+
+Stav notifikace dostanete do svého [webhooku](/guides/webhooks) s `gateway: push`:
+
+| `result` | Kdy přijde |
+| --- | --- |
+| `sent` | Notifikaci přijala push služba alespoň pro jedno zařízení. |
+| `failed` | Notifikaci nešlo předat. Důvod od push služby je v `result_info`. |
+| `delivered`, `seen`, `clicked` | Když je aplikace nahlásí přes `POST /push/status`. |
+| `rejected` | Zpráva se vůbec neodeslala. S `[302] Invalid number` příjemce nemá žádný push token, nebo odesílatel v `sender` není zaregistrovaný. |
+
+Tokeny, které push služba odmítne jako již neplatné (aplikace byla odinstalována, odběr vypršel), hlásí webhook v poli `push.invalid_devices`. Odeberte je ze svého backendu.
+
+```json Webhook s neplatným tokenem
+[
+  {
+    "request_id": "bc36f3d1-d284-463a-921b-a3560c154649",
+    "message_id": "e27ff0ac-87b5-4e1d-b644-5fc6029e2a11",
+    "gateway": "push",
+    "timestamp": 1700000000,
+    "type": "outgoing",
+    "to": { "phone_number": "420777123456" },
+    "result": "sent",
+    "push": {
+      "sender": "com.example.app",
+      "price_czk": 0.1,
+      "price_eur": 0.004,
+      "count": 1,
+      "invalid_devices": [
+        {
+          "platform": "apns",
+          "token": "740f4707bebcf74f9b7c25d48e3358945f6aa01da5ddb387462c7eaf61bb78ad"
+        }
+      ]
+    }
+  }
+]
+```
+
+---
+
+## TTL a přechod na další kanál
+
+Pole `ttl` nastavuje dobu platnosti notifikace v minutách. Stejnou expiraci dostane notifikace i u FCM, APNs a služby Web Push. Po vypršení TTL se vyhodnotí `ttl_condition`:
+
+| `ttl_condition` | Kdy se použije další krok flow |
+| --- | --- |
+| `sent` (výchozí) | Jen když notifikaci nešlo předat žádné push službě. |
+| `delivered` | Když aplikace do vypršení TTL nenahlásí `delivered`, `read` ani `clicked`. |
+| `seen` | Když aplikace do vypršení TTL nenahlásí `read` ani `clicked`. |
+
+<Tip>
+  Podmínky `delivered` a `seen` fungují jen tehdy, když vaše aplikace stav hlásí přes `POST /push/status`. Bez hlášení by záložní SMS odešla po vypršení TTL vždy.
+</Tip>
+
+Jak kanály v jedné zprávě kombinovat, vysvětluje koncept [Flow zpráv](/concepts/message-flow).
+
+---
+
+## Účtování
+
+Push notifikace se účtují za zprávu, ne za část SMS. Kolik zařízení příjemce notifikaci dostane, cenu nemění.
+
+Pro kanál `push` můžete objednat tarif, například `plan_push_0_1000`. Za paušál získáte daný počet zpráv na každé zúčtovací období a ty se při odeslání neúčtují. Zprávy nad tento počet se účtují z kreditu podle běžného ceníku. Dostupné tarify vrací `GET /v1/credit/services` a objednáte je přes `POST /v1/credit/order` v [REST API](/api-reference/rest/overview).
+
+---
+
+## Další kroky
+
+<CardGroup cols={2}>
+  <Card title="Messenger a Instagram" icon="comments" href="/guides/send-messenger">
+    Odpovídejte uživatelům na Facebook Messengeru a přijímejte zprávy z Instagramu.
+  </Card>
+
+  <Card title="Webhooky" icon="webhook" href="/guides/webhooks">
+    Přijímejte stavy notifikací a neplatné tokeny na svém serveru.
+  </Card>
+
+  <Card title="Flow zpráv" icon="timeline" href="/concepts/message-flow">
+    Zjistěte, jak funguje přechod mezi kanály a podmínka `ttl_condition`.
+  </Card>
+
+  <Card title="Účtování zpráv" icon="coins" href="/concepts/message-billing">
+    Podívejte se, jak se účtují zprávy v jednotlivých kanálech.
+  </Card>
+</CardGroup>

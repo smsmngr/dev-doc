@@ -1,7 +1,7 @@
 ---
 title: "Kredit a účtování"
 sidebarTitle: "Kredit a účtování"
-description: "Kdy SmsManager odečítá kredit. Kredit se strhává až při odeslání zprávy — nikoli při naplánování ani před odesláním v administraci — a co se stane, když kredit nestačí (chyba 307)."
+description: "Kdy SmsManager odečítá kredit. Kredit se strhává až při odeslání zprávy — nikoli při naplánování ani před odesláním v administraci — a co se stane, když kredit nestačí (chyba 307). Jak zjistit stav kreditu, cenové hladiny a pohyby kreditu a jak převést kredit mezi klíči."
 ---
 
 Kredit se v SmsManageru odečítá **až v okamžiku odeslání** konkrétní zprávy. Neodečítá se při naplánování zprávy k odeslání ani ve chvíli, kdy zprávu připravíte v administraci. Tento princip je důležitý pro správné pochopení toho, kdy se stav vašeho účtu skutečně změní a proč lze odeslání naplánovat i bez dostatečného kreditu.
@@ -76,6 +76,189 @@ curl -X POST https://rest-api.smsmngr.com/v1/credit/price \
 - `price_czk` a `price_eur` jsou ceny za jednu část zprávy.
 
 Volitelným polem `platform` omezíte odpověď na jeden kanál, například `"platform": "sms"`. Číslo v `to` můžete poslat i v jiném než mezinárodním formátu. Pole `normalized` pak obsahuje číslo převedené na mezinárodní formát.
+
+---
+
+## Stav kreditu a cenové hladiny
+
+Aktuální stav kreditu vrací `GET /credit`. Zůstatek najdete v polích `credit_czk` a `credit_eur` jako číselné řetězce. Kredit se vede bez DPH. Pole `currency` udává měnu účtu.
+
+Pole `vat` je číslo `1` nebo `0`:
+
+- **`1`** — plátce DPH v Česku. Platby kartou i převodem obsahují 21 % DPH a kredit se připisuje bez ní.
+- **`0`** — firma z EU s platným DIČ (přenesení daňové povinnosti). Platby jsou bez české DPH.
+
+S parametrem `detail=pricelevels` přidá odpověď objekt `pricing`. Uvidíte v něm cenové hladiny, počty zpráv odeslaných tento měsíc a své individuální ceny.
+
+```bash Požadavek
+curl "https://rest-api.smsmngr.com/v1/credit?detail=pricelevels" \
+  -H "x-api-key: YOUR_API_KEY"
+```
+
+```json Odpověď (výňatek)
+{
+  "success": true,
+  "credit": {
+    "credit_czk": "150.5",
+    "credit_eur": "0",
+    "vat": 1,
+    "currency": "czk",
+    "pricing": {
+      "levels": {
+        "sms": { "2000": 0, "5000": 0.01, "10000": 0.02, "10000000": 0.09 }
+      },
+      "usage": {
+        "sms_230": { "month_count": 5480, "today_count": 120, "count": 5600, "level": 2 }
+      },
+      "fixed_prices": {},
+      "counted_at": "2026-11-17T10:00:00.000Z"
+    }
+  }
+}
+```
+
+- `levels` obsahuje cenové hladiny podle cenové skupiny, například `sms`. Klíč je horní hranice počtu částí zpráv odeslaných za měsíc. Hodnota je sleva za jednu část v CZK. V EUR se sleva dělí 25.
+- `usage` obsahuje počet částí zpráv odeslaných tento měsíc podle kanálu a destinace (`<platform>_<mcc>`). `month_count` jsou části odeslané do včerejška, `today_count` části odeslané dnes a `count` jejich součet. Dny se počítají v UTC. `level` je index dosažené hladiny, kde `0` je první hladina.
+- `fixed_prices` obsahuje vaše individuální pevné ceny v měně účtu. Pevná cena nahrazuje ceníkovou cenu i slevu z hladiny.
+- `counted_at` udává, kdy byly počty načteny (UTC).
+
+V příkladu jste v Česku (`sms_230`) odeslali 5 600 částí. To odpovídá hladině do 10 000 částí se slevou 0,02 Kč za část. Jak se cenové hladiny přepočítávají, popisuje koncept [Účtování zpráv podle kanálu](/concepts/message-billing#cena-podle-objemu).
+
+---
+
+## Pohyby kreditu
+
+`GET /credit/movements` vrací, čím se v zadaném období změnil kredit vaší peněženky. Pohyby jsou seřazené od nejnovějších. Pole `amount` je kladné, když kredit přibyl, a záporné, když ubyl.
+
+```bash Požadavek
+curl "https://rest-api.smsmngr.com/v1/credit/movements?from=2026-10-01&to=2026-10-31" \
+  -H "x-api-key: YOUR_API_KEY"
+```
+
+```json Odpověď (výňatek)
+{
+  "success": true,
+  "from": "2026-10-01",
+  "to": "2026-10-31",
+  "currency": "czk",
+  "shared_wallet": false,
+  "totals": { "credited": 1012.5, "debited": -971.45 },
+  "movements": [
+    {
+      "type": "usage",
+      "date": "2026-10-21",
+      "amount": -123.45,
+      "currency": "czk",
+      "apikey": "YOUR_API_KEY",
+      "count_sent": 140,
+      "msg_sent": 152
+    },
+    {
+      "type": "topup",
+      "date": "2026-10-20",
+      "created": "2026-10-20T08:11:12.000Z",
+      "amount": 1000,
+      "currency": "czk",
+      "source": "fio",
+      "label": null
+    },
+    {
+      "type": "service_renewal",
+      "date": "2026-10-15",
+      "created": "2026-10-15T05:00:12.000Z",
+      "amount": -500,
+      "currency": "czk",
+      "service_id": "sender_sms_420_alnum",
+      "subject": "Mojefirma",
+      "period": "monthly",
+      "result": "success"
+    }
+  ]
+}
+```
+
+Pole `type` určuje druh pohybu:
+
+| `type` | Význam |
+| --- | --- |
+| `usage` | Cena zpráv, které jeden API klíč odeslal za jeden den. `count_sent` je počet zpráv a `msg_sent` počet jejich částí. |
+| `topup` | Platba připsaná do peněženky. `source` udává platební kanál, například `fio` pro bankovní převod. |
+| `credit_note` | Dobropis. Má zápornou `amount`. |
+| `bonus` | Kredit vrácený zpětnou objemovou slevou. |
+| `service_activation` | Úvodní poplatek placené služby objednané přes `POST /credit/order`. |
+| `service_renewal` | Pravidelná platba placené služby. |
+| `transfer_in`, `transfer_out` | Převod kreditu mezi nadřazeným a podřízeným klíčem. |
+
+Při práci s pohyby počítejte s těmito pravidly:
+
+- **Období.** Parametry `from` a `to` jsou dny ve formátu `YYYY-MM-DD` v UTC, oba včetně. Období může mít nejvýše 92 dní. Bez parametrů vrátí endpoint posledních 30 dní.
+- **Datum služeb.** Aktivace a obnovy služeb se datují českým kalendářním dnem.
+- **Platby služeb.** Kredit strhává jen aktivace a obnova s `result: success`. Ostatní výsledky mají `amount: 0`: `invoiced` u postpaid účtů, které poplatek platí fakturou, `failed`, když kredit na obnovu nestačil, a `cancelled`, když služba skončila.
+- **Podřízené klíče.** Nadřazený klíč vidí i řádky `usage` podřízených klíčů, které čerpají jeho kredit. Rozliší je pole `apikey`. Parametrem `app_apikey` zúžíte útratu za zprávy na jeden klíč.
+- **Sdílená peněženka.** Podřízený klíč, který čerpá kredit nadřazeného účtu, má `shared_wallet: true` a vidí jen své vlastní pohyby. Platby a bonusy se připisují nadřazenému účtu.
+- **Součty.** `totals.credited` je součet kladných částek a `totals.debited` součet záporných.
+
+---
+
+## Převod kreditu mezi klíči
+
+Nadřazený (top-level) klíč může převádět kredit mezi sebou a podřízeným klíčem s vlastním kreditem. To je klíč vytvořený přes `POST /apikey/add` bez `shared`. Převod vždy zadává nadřazený klíč přes `POST /credit/transfer`. Pole `direction` určuje směr:
+
+- **`add`** — strhne kredit z nadřazeného klíče a připíše ho podřízenému klíči,
+- **`withdraw`** — strhne kredit z podřízeného klíče a vrátí ho nadřazenému klíči.
+
+```bash Převést kredit na podřízený klíč
+curl -X POST https://rest-api.smsmngr.com/v1/credit/transfer \
+  -H "x-api-key: YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "apikey": "cD4xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx40",
+    "amount": 500,
+    "direction": "add",
+    "id": "eshop-2026-11-14"
+  }'
+```
+
+```json Odpověď
+{
+  "success": true,
+  "transfer": {
+    "id": "eshop-2026-11-14",
+    "direction": "add",
+    "amount": 500,
+    "currency": "czk",
+    "created": "2026-11-14T10:15:30.000Z"
+  },
+  "credit": {
+    "parent": "1500.25",
+    "apikey": "500"
+  }
+}
+```
+
+- **Částka** je v měně účtu a bez DPH, stejně jako stav kreditu. Musí být kladná, mít nejvýše 2 desetinná místa a nesmí překročit 1 000 000.
+- **Měna** obou klíčů musí být stejná.
+- **Obě peněženky** se mění v jedné transakci. Kredit tak nikdy nevznikne ani nezmizí.
+- **Faktura** se k převodu nevystavuje. Kredit už byl vyfakturován nadřazenému klíči při dobití.
+- **Pole `id`** je volitelný klíč idempotence. Opakovaný požadavek se stejným `id` vrátí `409` s `duplicate: true` a kredit znovu nepřevede.
+- **Objekt `credit`** v odpovědi obsahuje stav kreditu obou klíčů po převodu. Pokud se stav nepodařilo načíst, je `null`. Převod přesto proběhl.
+
+<Warning>
+  Převod není dostupný pro sdílené podřízené klíče (`shared: true`), protože čerpají přímo kredit nadřazeného klíče. Není dostupný ani pro postpaid účty a pro účty v sandboxu.
+</Warning>
+
+Chybová odpověď obsahuje vedle `message` také strojově čitelné pole `code`:
+
+| Kód | `code` | Kdy nastane |
+| --- | --- | --- |
+| `400` | `INVALID_REQUEST` | Chybí povinné pole nebo má `amount` neplatnou hodnotu. |
+| `400` | `CURRENCY_MISMATCH` | Klíče mají různé měny. |
+| `402` | `INSUFFICIENT_CREDIT` | Na straně, ze které převádíte, není dost kreditu. |
+| `403` | `NOT_TOP_LEVEL`, `NOT_CHILD` | Převod nezadává nadřazený klíč, nebo cílový klíč volajícímu nepatří. |
+| `409` | `SHARED_CREDIT` | Cílový klíč sdílí kredit nadřazeného klíče. |
+| `409` | `DUPLICATE` | Převod se stejným `id` už proběhl. |
+
+Historii převodů vrací `GET /credit/transfers`, od nejnovějšího. Nadřazený klíč musí v parametru `apikey` uvést podřízený klíč, jehož převody chce vypsat. Podřízený klíč vidí své vlastní převody a parametr `apikey` může vynechat. Pokud odpověď obsahuje `next`, předejte ho jako `before` a získáte další stránku. Převody najdete také v `GET /credit/movements` jako `transfer_in` a `transfer_out`.
 
 ---
 

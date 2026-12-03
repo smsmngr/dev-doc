@@ -58,6 +58,38 @@ Při vytváření sub-klíče můžete nastavit:
   Sub-klíč pro novou integraci vám vytvoří i AI asistent připojený přes [MCP server](/ai/mcp-server) (nástroj `create_child_apikey`) — bez toho, aby kdy viděl hlavní klíč workspace. Kód generovaný pomocí [AI skills](/ai/skills) načítá klíč z proměnné prostředí `SMSMANAGER_API_KEY`, v souladu s doporučeními níže.
 </Tip>
 
+### Přehled podřízených klíčů
+
+`GET /apikey/list` vypíše podřízené klíče, které volající klíč vytvořil. Ve výchozím stavu vrací jen samotné klíče.
+
+S parametrem `show=detail` vrátí pro každý podřízený klíč objekt s jeho kompletním nastavením. Najdete v něm poznámku, scope, blokaci, odesílatele, callback URL, IP whitelist i omezení destinací. Jsou to stejná pole jako u `GET /apikey/me`, jen bez podpisového tajemství `callback_secret`.
+
+```bash Vypsat podřízené klíče s nastavením
+curl "https://rest-api.smsmngr.com/v1/apikey/list?show=detail" \
+  -H "x-api-key: YOUR_API_KEY"
+```
+
+```json Odpověď (výňatek)
+{
+  "success": true,
+  "list": [
+    {
+      "apikey": "cD4xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx40",
+      "note": "eshop CZ",
+      "default_callback_url": "https://example.com/hook",
+      "scope": "api",
+      "is_blocked": 0,
+      "default_sender": "MyBrand",
+      "whitelist_ip": [],
+      "destination_filter": { "mode": "allow", "prefixes": ["420"] },
+      "currency": "czk"
+    }
+  ]
+}
+```
+
+Jiná hodnota parametru `show` než `detail` vrátí `400`.
+
 ### Úprava klíče a podřízených klíčů
 
 Nastavení klíče měníte přes `POST /apikey/update`. Všechna pole jsou volitelná a změní se jen ta, která v požadavku pošlete. Hodnota `null` (nebo prázdný řetězec) nastavení smaže. Požadavek bez jakéhokoli rozpoznaného nastavení vrátí `400`.
@@ -68,6 +100,7 @@ Nadřazený (top-level) klíč upravuje své podřízené klíče stejným endpo
 
 - **`scope`** — rozsah oprávnění podřízeného klíče (`full`, `rest-api` nebo `api`),
 - **`disable`** — `1` podřízený klíč zablokuje, `0` odblokuje,
+- **`destination_filter`** — omezení destinací podřízeného klíče, viz [Omezení destinací](#omezení-destinací),
 - všechna ostatní nastavení, například `note`, `default_callback_url`, `default_sender` nebo `whitelist_ip`.
 
 Nastavení se chovají stejně, jako kdyby se podřízený klíč upravoval sám. Například `default_sender` se ověřuje proti odesílatelům podřízeného klíče. Funguje to i u podřízených klíčů se scope `api`, které samy `/apikey/update` volat nemohou.
@@ -83,12 +116,22 @@ curl -X POST https://rest-api.smsmngr.com/v1/apikey/update \
 ```
 
 <Note>
-  Pole `scope` a `disable` jsou přijímána jen společně s `apikey`. Klíč nikdy nemůže změnit vlastní scope ani vlastní blokaci.
+  Pole `scope`, `disable` a `destination_filter` jsou přijímána jen společně s `apikey`. Klíč nikdy nemůže změnit vlastní scope, vlastní blokaci ani vlastní omezení destinací.
 </Note>
 
 <Warning>
   Endpoint `POST /apikey/change` je zastaralý. Kvůli stávajícím integracím dál funguje, ale v nových integracích použijte `POST /apikey/update` s polem `apikey`.
 </Warning>
+
+### Podpisové tajemství webhooků
+
+SmsManager podepisuje webhooky tajemstvím vašeho API klíče a podpis posílá v hlavičce `X-Request-Signature`. Tajemství vždy generuje SmsManager. Vlastní hodnotu nastavit nelze.
+
+- Tajemství vznikne samo, když přes `POST /apikey/update` uložíte `default_callback_url`. Uložíte-li později jinou URL, vygeneruje se nové.
+- `"default_callback_secret": null` vygeneruje nové tajemství. Původní přestane platit.
+- `"default_callback_secret": ""` podepisování vypne.
+
+Každý klíč má vlastní tajemství. Podřízený klíč ho od nadřazeného nedědí. Aktuální tajemství vrací `GET /apikey/me` v poli `callback_secret`. Jak se podpis počítá a jak ho ověřit, popisuje koncept [Doručování webhooků](/concepts/webhook-delivery).
 
 ## IP whitelist
 
@@ -116,6 +159,42 @@ Whitelist může mít nejvýše 50 položek. Každá položka má nejvýše 100 
 
 Omezení zrušíte hodnotou `null` nebo prázdným polem `[]`. Aktuální whitelist vrací `GET /apikey/me` v poli `whitelist_ip`. Whitelist podřízeného klíče nastavíte stejně, jen do požadavku přidáte pole `apikey`.
 
+## Omezení destinací
+
+Podřízenému klíči můžete omezit, na která čísla smí odesílat. Omezení nastavuje nadřazený klíč polem `destination_filter` přes `POST /apikey/update` společně s polem `apikey`. Pracuje s předvolbami čísel a má dva režimy:
+
+- **`allow`** — klíč odesílá jen na čísla, která začínají některou z uvedených předvoleb,
+- **`block`** — klíč odesílá na všechna čísla kromě těch, která začínají některou z uvedených předvoleb.
+
+Oba režimy nelze kombinovat.
+
+```bash Povolit podřízenému klíči jen Česko a Slovensko
+curl -X POST https://rest-api.smsmngr.com/v1/apikey/update \
+  -H "x-api-key: YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "apikey": "CHILD_API_KEY",
+    "destination_filter": {
+      "mode": "allow",
+      "prefixes": ["420", "421"]
+    }
+  }'
+```
+
+Předvolby zadávejte v mezinárodním formátu, například `420` pro Česko nebo `4207` pro část číselného rozsahu. Každá předvolba má 1–15 číslic. Úvodní `+` nebo `00` SmsManager odstraní. Seznam může mít nejvýše 50 předvoleb.
+
+Omezení se vztahuje na všechny kanály, které příjemce adresují telefonním číslem.
+
+<Warning>
+  Zpráva na číslo mimo omezení se **neodešle**. SmsManager ji odmítne se stavem `303` (`Rejected destination`) a neúčtuje ji. Ostatní příjemci ze stejného požadavku se odešlou normálně.
+</Warning>
+
+Omezení zrušíte hodnotou `null`. Aktuální omezení vrací `GET /apikey/me` a `GET /apikey/list?show=detail` v poli `destination_filter`. Hodnota `null` znamená, že klíč omezený není.
+
+<Note>
+  Klíč nemůže změnit ani zrušit vlastní omezení destinací. Omezení hlavního klíče nastavuje podpora SmsManageru.
+</Note>
+
 ## Bezpečnostní doporučení
 
 Dodržujte tato doporučení pro ochranu vašich API klíčů a dat uživatelů:
@@ -124,6 +203,7 @@ Dodržujte tato doporučení pro ochranu vašich API klíčů a dat uživatelů:
 - **Používejte proměnné prostředí** — načítejte klíče z proměnných prostředí nebo správce tajemství (např. AWS Secrets Manager, HashiCorp Vault), nekomitujte je do přímo do zdrojového kódu
 - **Rotujte klíče při kompromitaci** — pokud se domníváte, že klíč mohl uniknout, ihned vytvořte nový přes [app.smsmanager.com/app/developers](https://app.smsmanager.com/app/developers/) nebo REST API, aktualizujte integraci a starý klíč deaktivujte
 - **Omezte odesílání na své servery** — nastavte [IP whitelist](#ip-whitelist), aby klíč odesílal jen z adres, které znáte
+- **Omezte destinace podřízených klíčů** — nastavte [omezení destinací](#omezení-destinací), aby integrace odesílala jen do zemí, kam odesílat má
 - **Používejte sub-klíče pro každou integraci** — přiřaďte vyhrazený sub-klíč každé službě nebo prostředí (produkce, staging atd.), abyste mohli odvolat jediný klíč, aniž byste narušili vše ostatní
 
 ## Chyby autentizace

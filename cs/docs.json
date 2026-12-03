@@ -71,6 +71,8 @@
               "guides/send-sms",
               "guides/send-viber",
               "guides/send-whatsapp",
+              "guides/send-push",
+              "guides/send-messenger",
               "guides/whatsapp-sms-fallback",
               "guides/batch-sending",
               "guides/url-shortening"

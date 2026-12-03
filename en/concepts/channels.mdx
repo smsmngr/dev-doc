@@ -1,10 +1,12 @@
 ---
 title: "Messaging Channels: SMS, Viber, and WhatsApp Guide"
 sidebarTitle: "Channels"
-description: "Explore every SmsManager channel — SMS, Viber, WhatsApp text, WhatsApp template, and RCS — including required fields, optional settings, and code examples."
+description: "Explore every SmsManager channel — SMS, Viber, WhatsApp text, WhatsApp template, RCS, push notifications, and Facebook Messenger — including required fields, optional settings, and code examples."
 ---
 
-SmsManager supports five messaging channels, each with its own strengths and configuration options. You can use a single channel or combine them in a [message flow](/concepts/message-flow) to maximize delivery rates. This page covers what each channel can do, what fields it accepts, and how to set it up.
+SmsManager supports seven messaging channels, each with its own strengths and configuration options. You can use a single channel or combine them in a [message flow](/concepts/message-flow) to maximize delivery rates. This page covers what each channel can do, what fields it accepts, and how to set it up.
+
+Instagram messages are receive-only for now; you cannot send them. See the [Facebook Messenger and Instagram](/guides/send-messenger) guide.
 
 <Tabs>
   <Tab title="SMS">
@@ -240,7 +242,7 @@ SmsManager supports five messaging channels, each with its own strengths and con
     | `body` | string | The message text. In a media message it serves as the caption. |
     | `ttl` | integer | Time to live in minutes. Once it elapses, the flow moves to the next channel. |
     | `image`, `video`, `document`, `audio` | string or object | Media from a public URL — either the URL as a string or an object with `url`. Use at most one per message. See [Media](/reference/rcs#media). |
-    | `buttons` | array | Reply suggestions and action buttons (`reply` / `url`). |
+    | `buttons` | array | Reply suggestions and action buttons (`reply`, `url`, `dial`, `location`, `share_location`, `calendar`). |
     | `card` | object | A standalone rich card with media, a title, a description, and buttons. |
     | `carousel` | array | A horizontally scrollable row of 2 to 10 cards. |
 
@@ -274,6 +276,131 @@ SmsManager supports five messaging channels, each with its own strengths and con
 
     <Note>
       RCS messages are only delivered to recipients with RCS enabled. Always include an SMS fallback in your flow to reach everyone else.
+    </Note>
+  </Tab>
+  <Tab title="Push">
+    ## Push channel
+
+    The `push` channel delivers a notification to your mobile app (Android, iOS) or PWA. The notification is sent through Firebase Cloud Messaging (FCM), Apple Push Notification service (APNs), or Web Push. You address the recipient by the push token of their device, not by a phone number. Push notifications are billed per message, not per SMS part.
+
+    ### Required fields
+
+    | Field | Type | Description |
+    | --- | --- | --- |
+    | `sender` | string | The app you send the notification from — the push sender you uploaded credentials for, for example `com.example.app`. It is required in the step; neither the `sender` from the root of the request nor your account's default sender is used for `push`. See [Senders](/concepts/senders). |
+
+    In the recipient object (`to`), set at least one push token: `push_fcm`, `push_apns`, or `push_web`. The `phone_number` field is optional for a `push` step. Keep it in `to`, though, if the flow falls back to SMS or another channel addressed by phone number.
+
+    ### Optional fields
+
+    | Field | Type | Default | Description |
+    | --- | --- | --- | --- |
+    | `title` | string | — | The notification title. |
+    | `body` | string | `body` from the root of the request | The notification text (max 1,000 characters). |
+    | `data` | object | — | Custom key/value data delivered to the app. The `message_id` key is reserved for the message identifier. |
+    | `image` | string | — | URL of an image shown in the notification (FCM and Web Push). |
+    | `platform` | string | — | Sends the notification only to the token of one push service: `fcm` (`android`), `apns` (`ios`), or `webpush` (`web`). Without it, the notification goes to all of the recipient's push tokens. |
+    | `priority` | string | `high` | Delivery priority: `high` or `normal`. |
+    | `ttl` | number | — | Time to live in minutes (at least 0.5). It also sets the notification expiration at the push service. |
+    | `ttl_condition` | string | `sent` | The status the notification must reach before `ttl` expires so that the next flow step is not used: `sent`, `delivered`, or `seen`. |
+
+    The step also accepts fields specific to individual push services, such as `badge` and `sound` for APNs or `icon` and `url` for Web Push. For the full list, see the [JSON API v2 reference](/api-reference/json-v2/overview).
+
+    ### Setup requirements
+
+    1. **Upload your app's credentials** — once, with `POST /push/credentials` in the [REST API](/api-reference/rest/overview): a service account JSON for FCM, a `.p8` authentication key for APNs, or VAPID keys for Web Push.
+    2. **Collect push tokens** — your app subscribes to notifications and your backend stores its token.
+    3. **Report the status from your app** — the app reports `delivered`, `read`, and `clicked` with `POST /push/status`. Without these reports, only the `sent` status is known.
+
+    ### Example
+
+    ```json
+    {
+      "body": "Your order #5821 has shipped.",
+      "to": [
+        {
+          "phone_number": "420777123456",
+          "push_fcm": "fMEP0vJqS0yGq7bH4mZxQ1:APA91bE7cRk2..."
+        }
+      ],
+      "flow": [
+        {
+          "push": {
+            "sender": "com.example.app",
+            "title": "Order update",
+            "ttl": 5,
+            "ttl_condition": "delivered"
+          }
+        },
+        {
+          "sms": {
+            "sender": "MyShop",
+            "body": "Your order #5821 has shipped."
+          }
+        }
+      ]
+    }
+    ```
+
+    In this example, the SMS is sent if the app does not report the `delivered` status within 5 minutes. With the default `sent` condition, the SMS would be sent only if the notification could not be handed over to the push service.
+
+    <Note>
+      For the end-to-end workflow, from uploading credentials to reporting the status, see the [Sending push notifications](/guides/send-push) guide.
+    </Note>
+  </Tab>
+  <Tab title="Messenger">
+    ## Facebook Messenger channel
+
+    The `fbm` channel sends a message to a Facebook Messenger user from your Facebook page. You address the recipient by their page-scoped ID (PSID) in the `fbm_psid` field, not by a phone number. The page can message a user only after the user has messaged the page first. Messenger messages are billed per message, not per SMS part.
+
+    ### Required fields
+
+    | Field | Type | Description |
+    | --- | --- | --- |
+    | `sender` | string | The ID of the Facebook page you send the message from (digits only). The page must be registered for your account. If you don't set `sender` in the step, the `sender` from the root of the request is used. See [Senders](/concepts/senders). |
+
+    In the recipient object (`to`), set `fbm_psid`. A PSID is valid only for the page in `sender` — the same user has a different PSID on another page. The `phone_number` field is optional for an `fbm` step. Keep it in `to`, though, if the flow falls back to SMS or another channel addressed by phone number.
+
+    ### Optional fields
+
+    | Field | Type | Default | Description |
+    | --- | --- | --- | --- |
+    | `body` | string | `body` from the root of the request | The message text (max 1,000 characters). |
+    | `image`, `video`, `audio`, `document` | string or object | — | Media from a public URL — either the URL as a string or an object with `url` and `caption`. It is sent as an attachment. |
+    | `quick_replies` | array | — | 1 to 13 quick reply buttons: a string with the title (max 20 characters), or an object with `title` and `payload`. |
+    | `messaging_type` | string | `RESPONSE` | `RESPONSE` or `UPDATE`. Both are allowed only within 24 hours of the user's last message. |
+    | `tag` | string | — | A message tag for sending later than 24 hours after the user's last message: `ACCOUNT_UPDATE`, `CONFIRMED_EVENT_UPDATE`, `POST_PURCHASE_UPDATE`, or `HUMAN_AGENT`. Promotional content is not allowed. |
+    | `notification_type` | string | `REGULAR` | The notification on the user's device: `REGULAR`, `SILENT_PUSH`, or `NO_PUSH`. |
+    | `ttl` | number | — | Time to live in minutes (at least 0.5). |
+    | `ttl_condition` | string | `sent` | The status the message must reach before `ttl` expires so that the next flow step is not used: `sent`, `delivered`, or `seen`. |
+
+    ### Setup requirements
+
+    1. **Register your Facebook page** — once, with `POST /messenger/credentials` in the [REST API](/api-reference/rest/overview). The page is added to your senders for `fbm`.
+    2. **Get the PSID** — messages from users arrive at your incoming-message webhook with `gateway: fbm`. The user's PSID is in the `sender` field and your page ID is in the `recipient` field.
+
+    ### Example
+
+    ```json
+    {
+      "to": [{ "fbm_psid": "6789012345678901" }],
+      "flow": [
+        {
+          "fbm": {
+            "sender": "104123456789012",
+            "body": "Your order ORD-1001 has been shipped."
+          }
+        }
+      ]
+    }
+    ```
+
+    <Warning>
+      You can send a message without a `tag` only within 24 hours of the user's last message. Outside this window the channel fails and SmsManager falls back to the next channel in your flow.
+    </Warning>
+
+    <Note>
+      For page registration, getting the PSID, and receiving Instagram messages, see the [Facebook Messenger and Instagram](/guides/send-messenger) guide.
     </Note>
   </Tab>
 </Tabs>

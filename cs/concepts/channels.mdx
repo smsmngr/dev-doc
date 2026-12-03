@@ -1,6 +1,8 @@
 # Flows
 
-SmsManager podporuje pět messagingových kanálů, každý s vlastními přednostmi a konfiguračními možnostmi. Můžete použít jeden kanál nebo je kombinovat v [toku zpráv](/concepts/message-flow) pro maximalizaci míry doručení. Tato stránka pokrývá, co každý kanál umožňuje, jaká pole přijímá a jak jej nastavit.
+SmsManager podporuje sedm messagingových kanálů, každý s vlastními přednostmi a konfiguračními možnostmi. Můžete použít jeden kanál nebo je kombinovat v [toku zpráv](/concepts/message-flow) pro maximalizaci míry doručení. Tato stránka pokrývá, co každý kanál umožňuje, jaká pole přijímá a jak jej nastavit.
+
+Zprávy z Instagramu můžete zatím jen přijímat, odesílat je nelze. Postup popisuje průvodce [Facebook Messenger a Instagram](/guides/send-messenger).
 
 <Tabs>
   <Tab title="SMS">
@@ -236,7 +238,7 @@ SmsManager podporuje pět messagingových kanálů, každý s vlastními předno
     | `body` | string | Text zprávy. U zprávy s médiem slouží jako popisek. |
     | `ttl` | integer | Doba života v minutách. Po jejím uplynutí se přejde na další kanál ve flow. |
     | `image`, `video`, `document`, `audio` | string nebo object | Médium z veřejné URL — buď URL jako řetězec, nebo objekt s `url`. V jedné zprávě použijte nejvýše jedno. Viz [Media](/reference/rcs#media). |
-    | `buttons` | array | Návrhy odpovědí a akční tlačítka (`reply` / `url`). |
+    | `buttons` | array | Návrhy odpovědí a akční tlačítka (`reply`, `url`, `dial`, `location`, `share_location`, `calendar`). |
     | `card` | object | Samostatná rich card s media, nadpisem, popisem a tlačítky. |
     | `carousel` | array | Vodorovně listovatelná řada 2 až 10 karet. |
 
@@ -270,6 +272,131 @@ SmsManager podporuje pět messagingových kanálů, každý s vlastními předno
 
     <Note>
       RCS zprávy jsou doručovány pouze příjemcům s aktivním RCS. Vždy zahrnujte SMS zálohu ve svém flow, abyste dosáhli i ostatních příjemců.
+    </Note>
+  </Tab>
+  <Tab title="Push">
+    ## Push kanál
+
+    Kanál `push` doručí notifikaci do vaší mobilní aplikace (Android, iOS) nebo do PWA. Notifikace se odesílá přes Firebase Cloud Messaging (FCM), Apple Push Notification service (APNs) nebo Web Push. Příjemce neadresujete telefonním číslem, ale push tokenem jeho zařízení. Push notifikace se účtují za zprávu, ne za část SMS.
+
+    ### Povinná pole
+
+    | Pole | Typ | Popis |
+    | --- | --- | --- |
+    | `sender` | string | Aplikace, ze které notifikaci posíláte — push odesílatel, ke kterému jste nahráli přístupové údaje, např. `com.example.app`. V kroku je povinný; `sender` z kořene požadavku ani výchozí odesílatel účtu se pro `push` nepoužije. Viz [Odesílatelé](/concepts/senders). |
+
+    V objektu příjemce (`to`) uveďte alespoň jeden push token: `push_fcm`, `push_apns` nebo `push_web`. Pole `phone_number` je pro krok `push` volitelné. Ponechte ho ale v `to`, pokud flow přechází na SMS nebo jiný kanál adresovaný telefonním číslem.
+
+    ### Volitelná pole
+
+    | Pole | Typ | Výchozí | Popis |
+    | --- | --- | --- | --- |
+    | `title` | string | — | Titulek notifikace. |
+    | `body` | string | `body` z kořene požadavku | Text notifikace (max 1 000 znaků). |
+    | `data` | object | — | Vlastní data (klíč/hodnota) doručená aplikaci. Klíč `message_id` je vyhrazen pro identifikátor zprávy. |
+    | `image` | string | — | URL obrázku zobrazeného v notifikaci (FCM a Web Push). |
+    | `platform` | string | — | Pošle notifikaci jen na token jedné push služby: `fcm` (`android`), `apns` (`ios`) nebo `webpush` (`web`). Bez něj jde notifikace na všechny push tokeny příjemce. |
+    | `priority` | string | `high` | Priorita doručení: `high` nebo `normal`. |
+    | `ttl` | number | — | Doba života v minutách (nejméně 0,5). Nastavuje také expiraci notifikace u push služby. |
+    | `ttl_condition` | string | `sent` | Stav, kterého musí notifikace do vypršení `ttl` dosáhnout, aby se další krok flow nepoužil: `sent`, `delivered` nebo `seen`. |
+
+    Krok přijímá i pole specifická pro jednotlivé push služby, například `badge` a `sound` pro APNs nebo `icon` a `url` pro Web Push. Úplný seznam najdete v [referenci JSON API v2](/api-reference/json-v2/overview).
+
+    ### Požadavky na nastavení
+
+    1. **Nahrajte přístupové údaje aplikace** — jednou přes `POST /push/credentials` v [REST API](/api-reference/rest/overview): JSON servisního účtu pro FCM, autentizační klíč `.p8` pro APNs nebo klíče VAPID pro Web Push.
+    2. **Získejte push tokeny** — aplikace se přihlásí k odběru notifikací a váš backend si její token uloží.
+    3. **Hlaste stav z aplikace** — aplikace hlásí `delivered`, `read` a `clicked` přes `POST /push/status`. Bez tohoto hlášení známe jen stav `sent`.
+
+    ### Příklad
+
+    ```json
+    {
+      "body": "Vaše objednávka #5821 byla odeslána.",
+      "to": [
+        {
+          "phone_number": "420777123456",
+          "push_fcm": "fMEP0vJqS0yGq7bH4mZxQ1:APA91bE7cRk2..."
+        }
+      ],
+      "flow": [
+        {
+          "push": {
+            "sender": "com.example.app",
+            "title": "Stav objednávky",
+            "ttl": 5,
+            "ttl_condition": "delivered"
+          }
+        },
+        {
+          "sms": {
+            "sender": "MujObchod",
+            "body": "Vaše objednávka #5821 byla odeslána."
+          }
+        }
+      ]
+    }
+    ```
+
+    V tomto příkladu se SMS odešle, pokud aplikace do 5 minut nenahlásí stav `delivered`. S výchozí podmínkou `sent` by se SMS odeslala jen tehdy, když by notifikaci nešlo předat push službě.
+
+    <Note>
+      Celý postup od nahrání přístupových údajů po hlášení stavu popisuje průvodce [Odesílání push notifikací](/guides/send-push).
+    </Note>
+  </Tab>
+  <Tab title="Messenger">
+    ## Facebook Messenger kanál
+
+    Kanál `fbm` odešle zprávu uživateli Facebook Messengeru z vaší facebookové stránky. Příjemce neadresujete telefonním číslem, ale jeho page-scoped ID (PSID) v poli `fbm_psid`. Stránka může uživateli napsat až poté, co uživatel napsal stránce jako první. Zprávy přes Messenger se účtují za zprávu, ne za část SMS.
+
+    ### Povinná pole
+
+    | Pole | Typ | Popis |
+    | --- | --- | --- |
+    | `sender` | string | ID facebookové stránky, ze které zprávu odesíláte (pouze číslice). Stránka musí být zaregistrovaná k vašemu účtu. Pokud `sender` v kroku neuvedete, použije se `sender` z kořene požadavku. Viz [Odesílatelé](/concepts/senders). |
+
+    V objektu příjemce (`to`) uveďte `fbm_psid`. PSID platí jen pro stránku uvedenou v `sender` — tentýž uživatel má u jiné stránky jiné PSID. Pole `phone_number` je pro krok `fbm` volitelné. Ponechte ho ale v `to`, pokud flow přechází na SMS nebo jiný kanál adresovaný telefonním číslem.
+
+    ### Volitelná pole
+
+    | Pole | Typ | Výchozí | Popis |
+    | --- | --- | --- | --- |
+    | `body` | string | `body` z kořene požadavku | Text zprávy (max 1 000 znaků). |
+    | `image`, `video`, `audio`, `document` | string nebo object | — | Médium z veřejné URL — buď URL jako řetězec, nebo objekt s `url` a `caption`. Odešle se jako příloha. |
+    | `quick_replies` | array | — | 1 až 13 tlačítek rychlé odpovědi: řetězec s názvem (max 20 znaků), nebo objekt s `title` a `payload`. |
+    | `messaging_type` | string | `RESPONSE` | `RESPONSE` nebo `UPDATE`. Obojí je povoleno jen do 24 hodin od poslední zprávy uživatele. |
+    | `tag` | string | — | Tag zprávy pro odeslání později než 24 hodin od poslední zprávy uživatele: `ACCOUNT_UPDATE`, `CONFIRMED_EVENT_UPDATE`, `POST_PURCHASE_UPDATE` nebo `HUMAN_AGENT`. Propagační obsah není povolen. |
+    | `notification_type` | string | `REGULAR` | Notifikace na zařízení uživatele: `REGULAR`, `SILENT_PUSH` nebo `NO_PUSH`. |
+    | `ttl` | number | — | Doba života v minutách (nejméně 0,5). |
+    | `ttl_condition` | string | `sent` | Stav, kterého musí zpráva do vypršení `ttl` dosáhnout, aby se další krok flow nepoužil: `sent`, `delivered` nebo `seen`. |
+
+    ### Požadavky na nastavení
+
+    1. **Zaregistrujte facebookovou stránku** — jednou přes `POST /messenger/credentials` v [REST API](/api-reference/rest/overview). Stránka se přidá mezi vaše odesílatele pro `fbm`.
+    2. **Získejte PSID** — zprávy uživatelů přicházejí do vašeho webhooku příchozích zpráv s `gateway: fbm`. PSID uživatele je v poli `sender`, ID vaší stránky v poli `recipient`.
+
+    ### Příklad
+
+    ```json
+    {
+      "to": [{ "fbm_psid": "6789012345678901" }],
+      "flow": [
+        {
+          "fbm": {
+            "sender": "104123456789012",
+            "body": "Vaše objednávka ORD-1001 byla odeslána."
+          }
+        }
+      ]
+    }
+    ```
+
+    <Warning>
+      Zprávu bez `tag` můžete odeslat jen do 24 hodin od poslední zprávy uživatele. Mimo toto okno kanál selže a SmsManager přejde na další kanál ve vašem flow.
+    </Warning>
+
+    <Note>
+      Registraci stránky, získání PSID a příjem zpráv z Instagramu popisuje průvodce [Facebook Messenger a Instagram](/guides/send-messenger).
     </Note>
   </Tab>
 </Tabs>
