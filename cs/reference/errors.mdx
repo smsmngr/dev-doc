@@ -30,7 +30,8 @@ Po odeslání zprávy SmsManager doručí jeden nebo více webhook callbacků na
 | `undelivered` | Operátor se pokusil o doručení, ale nepodařilo se zprávu doručit do zařízení příjemce. |
 | `rejected` | Zpráva nebyla vůbec odeslána (typicky kvůli nedostatečnému kreditu, neplatnému telefonnímu číslu, nebo je telefonní číslo na seznamu opt-out). |
 | `failed` | Došlo k technickému selhání během odesílacího procesu. |
-| `seen` | Zpráva byla otevřena a viděna příjemcem (pouze Viber, RCS a WhatsApp). Vyžaduje, aby zařízení příjemce mělo povolené sdílení tohoto stavu. |
+| `seen` | Zpráva byla otevřena a viděna příjemcem (Viber, RCS, WhatsApp a push notifikace). Vyžaduje, aby zařízení příjemce mělo povolené sdílení tohoto stavu. U push notifikací ho hlásí vaše aplikace přes `POST /push/status`. |
+| `clicked` | Příjemce na push notifikaci klepl. Stav hlásí vaše aplikace přes `POST /push/status`. |
 
 <Warning>
   Výsledek `rejected` znamená, že zpráva nebyla nikdy odeslána operátorovi. Zkontrolujte kreditní zůstatek účtu a ověřte formát telefonního čísla příjemce před opakováním. Webhook na URL adresu z hodnoty `callback` (nebo `default_callback_url`) obsahuje detailní informaci o důvodu odmítnutí požadavku.
@@ -44,15 +45,18 @@ Každý stav odeslané zprávy má číselný stavový kód (`status_code`). Tab
 | --- | --- | --- | --- |
 | `200` | `sent` | — | Operátor přijal zprávu k doručení. |
 | `201` | `delivered` | — | Zařízení příjemce potvrdilo přijetí zprávy. |
-| `202` | `seen` | — | Příjemce zprávu otevřel (pouze Viber, RCS a WhatsApp). |
-| `300` | `failed` | — | Při odesílání zprávy došlo k technickému selhání. |
+| `202` | `seen` | — | Příjemce zprávu otevřel (Viber, RCS, WhatsApp a push notifikace). |
+| `203` | `clicked` | — | Příjemce na push notifikaci klepl. |
+| `300` | `failed` | jen u některých kanálů | Při odesílání zprávy došlo k technickému selhání. Kdy `result_info` obsahuje důvod, popisuje část [Důvod selhání u stavu failed](#důvod-selhání-u-stavu-failed). |
 | `301` | `undelivered` | — | Operátor nedokázal zprávu doručit na zařízení příjemce. |
 | `302` | `rejected` | `[302] Invalid number` | Telefonní číslo je neplatné. Zkontrolujte [formát telefonního čísla](/reference/phone-numbers). |
-| `303` | `rejected` | `[303] Rejected destination` | Odesílání na tuto destinaci není povoleno, například protože číslo není v seznamu povolených čísel. |
-| `304` | `rejected` | `[304] Blacklisted / opted-out` | Příjemce je na vašem blacklistu nebo se odhlásil z příjmu zpráv (opt-out). |
+| `303` | `rejected` | `[303] Rejected destination` | Odesílání na tuto destinaci není povoleno, nebo ji zakazuje [omezení destinací](/authentication#omezení-destinací) API klíče. |
+| `304` | `rejected` | `[304] Blacklisted` | Příjemce je na vašem blacklistu nebo se odhlásil z příjmu zpráv (opt-out). |
 | `305` | `rejected` | `[305] Invalid message` | Zpráva samotná je neplatná. Zkontrolujte její text a parametry. |
-| `306` | `rejected` | `[306] Max messages per recipient reached` | Dosáhli jste maximálního počtu zpráv pro tohoto příjemce, například odesláním příliš mnoha stejných zpráv na stejné číslo. |
+| `306` | `rejected` | `[306] Reached max messages per recipient in short period of time` | Stejnému příjemci jste v krátkém čase poslali příliš mnoho zpráv, například opakovaným odesláním stejné zprávy na stejné číslo. |
 | `307` | `rejected` | `[307] Insufficient credit` | Před odesláním zprávy vám došel kredit. Viz [Kredit a účtování](/concepts/credit-billing). |
+| `308` | `rejected` | `[308] Blocked request origin` | Požadavek přišel ze zablokované IP adresy. |
+| `309` | `rejected` | `[309] Not approved` | Zpráva čekala na schválení a schválena nebyla. |
 
 Pomlčka (—) znamená, že SmsManager pro daný stav pole `result_info` nevyplňuje.
 
@@ -62,13 +66,25 @@ Pomlčka (—) znamená, že SmsManager pro daný stav pole `result_info` nevypl
 
 Stejné kódy vrací i endpoint `GET /message` v [REST API](/api-reference/rest/overview): stav odeslání v poli `status_code` a stav doručení v poli `delivery_code`. Nepleťte si tyto kódy s [chybovými kódy HTTP/XML API](/api-reference/xml-api/errors), které mají vlastní číslování.
 
-### Hodnoty od poskytovatele kanálu
+### Zpráva čeká na schválení (101)
 
-Kromě hodnot z tabulky může `result_info` obsahovat chybu, kterou vrátil poskytovatel kanálu, hlavně WhatsApp. Tyto hodnoty mají formát `[kód] Popis`, ale kterákoli část může chybět:
+Pole `status_code` v odpovědi `GET /message` může mít navíc hodnotu `101`. Zpráva pak před odesláním čeká na schválení. Důvod najdete v poli `status_info`, například `[101] Waiting for approval (link_limited)`. Webhook se pro tento stav neposílá. Přijde až po rozhodnutí: `sent` po schválení, nebo `rejected` s `[309] Not approved`.
+
+### Důvod selhání u stavu failed
+
+U výsledku `failed` vyplňuje SmsManager `result_info` jen ve dvou případech:
+
+- **WhatsApp, Facebook Messenger a push notifikace.** Tyto kanály odesílají z vašeho vlastního účtu u poskytovatele. `result_info` obsahuje chybu, kterou poskytovatel pro váš účet nahlásil.
+- **`TTL expired`.** Krok flow do vypršení `ttl` nedosáhl stavu z `ttl_condition`.
+
+U ostatních kanálů (SMS, Viber, RCS) se `result_info` u `failed` neposílá.
+
+Hodnoty od poskytovatele mají formát `[kód] Popis`, ale kterákoli část může chybět:
 
 | Hodnota `result_info` | Co znamená |
 | --- | --- |
 | `[131042] There was an error related to your payment method` | Doručení zabránil problém s platební metodou u WhatsAppu. |
+| `[10/2018278] Outside of the 24 hour messaging window, use a message tag` | Zpráva do Facebook Messengeru šla mimo 24hodinové okno bez pole `tag`. |
 | `[368]` | Hodnota pouze s kódem bez popisu. |
 | `Unauthorized error` | Hodnota pouze s popisem, která označuje selhání autorizace. |
 
