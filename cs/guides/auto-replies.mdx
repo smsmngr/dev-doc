@@ -4,7 +4,7 @@ sidebarTitle: "Automatické odpovědi"
 description: "Zpracujte odpovědi a kliknutí na tlačítka u konkrétní zprávy pomocí params._incoming — automatická odpověď podle klíčového slova nebo tlačítka, přeposlání e-mailem a vlastní webhook pro příchozí události."
 ---
 
-Objekt `_incoming` v atributu `params` určuje, co se stane, když příjemce na konkrétní odeslanou zprávu zareaguje. Reakcí může být textová odpověď nebo kliknutí na tlačítko ve WhatsAppu či RCS. Příchozí událost můžete přeposlat e-mailem, poslat na vlastní webhook nebo na ni automaticky odpovědět. Nastavení platí jen pro zprávu, ve které objekt `_incoming` uvedete.
+Objekt `_incoming` v atributu `params` určuje, co se stane, když příjemce na konkrétní odeslanou zprávu zareaguje. Reakcí může být textová odpověď nebo kliknutí na tlačítko ve WhatsAppu, RCS či Facebook Messengeru. Příchozí událost můžete přeposlat e-mailem, poslat na vlastní webhook nebo na ni automaticky odpovědět. Nastavení platí jen pro zprávu, ve které objekt `_incoming` uvedete.
 
 ## Objekt `_incoming`
 
@@ -63,8 +63,8 @@ Pole `email_to` přeposílá každou příchozí odpověď na zadané adresy. Za
 Pole `callback` v objektu `_incoming` přijímá každou příchozí událost spárovanou s touto zprávou:
 
 - textové odpovědi,
-- kliknutí na tlačítka ve WhatsAppu a RCS,
-- opt-out klíčová slova.
+- kliknutí na tlačítka ve WhatsAppu, RCS a Facebook Messengeru,
+- opt-out a opt-in klíčová slova.
 
 Události dorazí navíc k hlavnímu poli `callback` zprávy, nikoli místo něj. Payload je standardní příchozí webhook událost s `type: incoming`. Má stejný formát jako `incomingReplyMessage` v návodu [Webhooky](/guides/webhooks):
 
@@ -84,7 +84,7 @@ Události dorazí navíc k hlavnímu poli `callback` zprávy, nikoli místo něj
 ]
 ```
 
-Kliknutí na tlačítko nese navíc objekt `whatsapp`, resp. `rcs` se stisknutým tlačítkem.
+Kliknutí na tlačítko nese navíc objekt `whatsapp`, `rcs`, resp. `fbm` se stisknutým tlačítkem.
 
 <Note>
   Kliknutí na zkrácené odkazy z objektu `_url` se na tento `callback` neposílají.
@@ -102,6 +102,7 @@ Pole `reply` je mapa. Klíčem je párovací hodnota a hodnotou objekt s texty o
 | `whatsapp` | string | Odpověď, když příchozí zpráva dorazila přes WhatsApp. Max. 1 000 znaků. |
 | `rcs` | string | Odpověď, když příchozí zpráva dorazila přes RCS. Max. 1 000 znaků. |
 | `viber` | string | Odpověď, když příchozí zpráva dorazila přes Viber. Max. 1 000 znaků. |
+| `fbm` | string | Odpověď, když příchozí zpráva dorazila přes Facebook Messenger. Max. 1 000 znaků. |
 | `callback` | string | Webhook URL, kterou notifikujeme jen při shodě tohoto záznamu. |
 | `email_to` | string nebo array | E-mailová adresa (nebo pole až 5 adres), kterou notifikujeme jen při shodě tohoto záznamu. |
 
@@ -126,6 +127,7 @@ SmsManager porovná párovací hodnotu s příchozí odpovědí bez ohledu na ve
 | SMS | textem příchozí zprávy (klíčové slovo) |
 | WhatsApp | `id` tlačítka interaktivní zprávy (`whatsapp_text.buttons[].id`), nebo payload quick-reply tlačítka šablony z `params_buttons` |
 | RCS | hodnotou `postback` tlačítka, nebo viditelným textem tlačítka |
+| Facebook Messenger | textem příchozí zprávy, nebo hodnotou `payload` tlačítka rychlé odpovědi či postback tlačítka |
 
 Klíč `ANO` tak zachytí odpověď `ano`, `Ano` i `ANO`.
 
@@ -138,15 +140,24 @@ Příchozí události se k odeslané zprávě párují jen omezenou dobu od odes
 | Kanál | Okno párování |
 | --- | --- |
 | SMS | přibližně 2 dny |
-| Viber, WhatsApp, RCS | přibližně 1 měsíc |
+| Viber, WhatsApp, RCS, Facebook Messenger | přibližně 1 měsíc |
 
 Pozdější odpovědi se se zprávou nespárují. Nespustí automatickou odpověď, e-mail ani `callback` z objektu `_incoming`.
 
 ---
 
-## Opt-out odpovědi
+## Opt-out a opt-in odpovědi
 
-Odpovědi `STOP`, `UNSUBSCRIBE` a `SUBSCRIBE` jsou klíčová slova pro odhlášení a přihlášení odběru (opt-out). SmsManager je přepošle e-mailem na `email_to` s prefixem `[OPT-OUT]` v předmětu. Přepošle je také na `callback`. Automatickou odpověď ale nikdy nespustí, proto opt-out klíčová slova nepoužívejte jako klíče v `reply`.
+Některé odpovědi jsou vyhrazená klíčová slova pro odhlášení a opětovné přihlášení odběru:
+
+| Odpověď | Význam | Prefix v předmětu e-mailu |
+| --- | --- | --- |
+| `STOP`, `UNSUBSCRIBE` | Odhlášení odběru (opt-out). | `[OPT-OUT]` |
+| `START`, `SUBSCRIBE` | Opětovné přihlášení odběru (opt-in). Odebere číslo, ze kterého odpověď přišla, z opt-out seznamu. | `[OPT-IN]` |
+
+SmsManager tyto odpovědi přepošle e-mailem na `email_to` a také na `callback`. Automatickou odpověď ale nikdy nespustí, proto tato klíčová slova nepoužívejte jako klíče v `reply`.
+
+Opt-out seznam obsahuje telefonní čísla. Ve Facebook Messengeru proto tato klíčová slova přijdou jako běžné zprávy a opt-out seznam nezmění.
 
 ---
 

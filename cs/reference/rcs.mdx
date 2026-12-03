@@ -99,16 +99,33 @@ V jedné zprávě použijte nejvýše jedno pole s médiem.
 
 ## Tlačítka (`buttons`)
 
-Pole `buttons` přidá pod zprávu **návrhy odpovědí** (chipy). Každé tlačítko má `type` — buď `reply` (rychlá odpověď), nebo `url` (otevře odkaz).
+Pole `buttons` přidá pod zprávu **návrhy odpovědí a akcí** (chipy). Pod zprávu můžete přidat nejvýše 11 tlačítek, na jednu kartu nejvýše 4. Každé tlačítko má `type`, který určuje jeho akci:
+
+| `type` | Akce |
+| --- | --- |
+| `reply` | Rychlá odpověď. Vrátí hodnotu `postback` jako příchozí událost. |
+| `url` | Otevře webovou stránku. |
+| `dial` | Zahájí hovor na `phone_number`. |
+| `location` | Ukáže místo na mapě — podle `latitude` a `longitude`, nebo podle `query`. |
+| `share_location` | Požádá příjemce o sdílení polohy. |
+| `calendar` | Přidá událost do kalendáře. |
 
 | Pole tlačítka | Platí pro | Popis |
 | --- | --- | --- |
-| `type` | oba | `reply` nebo `url`. |
-| `text` | oba | Popisek tlačítka. |
-| `postback` | oba | Hodnota vrácená v příchozím webhooku, když příjemce na tlačítko klepne (`postbackData`). |
+| `type` | všechny | Typ tlačítka z tabulky výše. Povinné. |
+| `text` | všechny | Popisek tlačítka (max. 25 znaků). Povinné. |
+| `postback` | všechny | Hodnota vrácená v příchozím webhooku, když příjemce na tlačítko klepne (`postbackData`). Max. 2048 znaků. Pokud ji neuvedete, použije se `text` tlačítka. |
 | `url` | `url` | Cílová URL. Povinné u tlačítek typu `url`. |
-| `description` | `url` | Popis otevíraného odkazu. |
+| `description` | `url`, `calendar` | U `url` popis otevíraného odkazu, u `calendar` popis události. |
 | `webview` | `url` | Otevře URL v in-app webview místo prohlížeče. Velikost určíte hodnotou `FULL`, `HALF` nebo `TALL` (`webviewViewMode`). |
+| `phone_number` | `dial` | Telefonní číslo k vytočení v mezinárodním formátu. Povinné u tlačítek typu `dial`. |
+| `latitude`, `longitude` | `location` | Zeměpisná šířka (-90 až 90) a délka (-180 až 180) místa. Uveďte obě, nebo místo nich `query`. |
+| `query` | `location` | Hledaný výraz pro mapu místo souřadnic. |
+| `label` | `location` | Název místa zobrazený na mapě. |
+| `start_time`, `end_time` | `calendar` | Začátek a konec události — datum a čas ve formátu ISO 8601 s časovou zónou. `end_time` musí být po `start_time`. Povinné u tlačítek typu `calendar`. |
+| `title` | `calendar` | Název události. Povinné u tlačítek typu `calendar`. |
+
+Klepnutí na libovolné tlačítko přijde v příchozím webhooku v objektu `rcs.button` s poli `postback`, `text` a `type`. Hodnota `type` je `REPLY` u tlačítek `reply` a `ACTION` u ostatních typů.
 
 ```json
 {
@@ -123,6 +140,21 @@ Pole `buttons` přidá pod zprávu **návrhy odpovědí** (chipy). Každé tlač
 }
 ```
 
+```json Akční tlačítka
+{
+  "rcs": {
+    "sender": "muj_rcs_agent",
+    "body": "Vaše rezervace na 5. 12. v 10:00 je potvrzena.",
+    "buttons": [
+      { "type": "dial", "text": "Zavolat", "phone_number": "420777123456" },
+      { "type": "location", "text": "Ukázat na mapě", "latitude": 50.0755, "longitude": 14.4378, "label": "Naše pobočka" },
+      { "type": "calendar", "text": "Přidat do kalendáře", "title": "Rezervace", "start_time": "2026-12-05T10:00:00+01:00", "end_time": "2026-12-05T11:00:00+01:00" },
+      { "type": "share_location", "text": "Sdílet polohu" }
+    ]
+  }
+}
+```
+
 ---
 
 ## Samostatná rich card (`card`)
@@ -131,12 +163,14 @@ Pole `card` odešle jednu kartu s obrázkem/videem, nadpisem, popisem a voliteln
 
 | Pole | Typ | Popis |
 | --- | --- | --- |
-| `title` | string | Nadpis karty. |
-| `description` | string | Popis karty. |
+| `title` | string | Nadpis karty (max. 200 znaků). |
+| `description` | string | Popis karty (max. 2000 znaků). |
 | `file` | string | URL media (obrázek/video). |
 | `thumbnail` | string | URL náhledu. |
 | `height` | string | Výška média karty: `SHORT`, `MEDIUM` nebo `TALL`. Výchozí `MEDIUM`. |
-| `buttons` | array | Tlačítka karty (stejný tvar jako výše). |
+| `orientation` | string | Rozložení karty: `VERTICAL` (výchozí) nebo `HORIZONTAL`. `HORIZONTAL` umístí médium vedle textu. |
+| `image_alignment` | string | Strana, na které je médium v kartě `HORIZONTAL`: `LEFT` (výchozí) nebo `RIGHT`. |
+| `buttons` | array | Tlačítka karty (stejný tvar jako výše), nejvýše 4. |
 
 ```json
 {
@@ -159,16 +193,18 @@ Pole `card` odešle jednu kartu s obrázkem/videem, nadpisem, popisem a voliteln
 
 ## Carousel (`carousel`)
 
-Pole `carousel` odešle vodorovně listovatelnou řadu **2 až 10** karet. Každá karta má stejná pole jako samostatná rich card:
+Pole `carousel` odešle vodorovně listovatelnou řadu **2 až 10** karet. Každá karta má stejná pole jako samostatná rich card, kromě `orientation` a `image_alignment` — ta platí jen pro samostatnou `card`:
 
 | Pole | Typ | Popis |
 | --- | --- | --- |
-| `title` | string | Nadpis karty. |
-| `description` | string | Popis karty. |
+| `title` | string | Nadpis karty (max. 200 znaků). |
+| `description` | string | Popis karty (max. 2000 znaků). |
 | `file` | string | URL media. |
 | `thumbnail` | string | URL náhledu. |
 | `height` | string | Výška média karty: `SHORT`, `MEDIUM` nebo `TALL`. Výchozí `MEDIUM`. |
-| `buttons` | array | Tlačítka karty. |
+| `buttons` | array | Tlačítka karty, nejvýše 4. |
+
+Šířku karet v carouselu určíte polem `card_width` v objektu `rcs`, vedle pole `carousel`: `SMALL` nebo `MEDIUM` (výchozí). Karty `SMALL` nemohou použít médium s výškou `TALL`.
 
 ```json
 {

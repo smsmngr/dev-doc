@@ -329,6 +329,8 @@ curl -X POST https://rest-api.smsmngr.com/v1/messaging/cancel \
   -d '{"bulk_id": "kampan-2026-09-21"}'
 ```
 
+Pokud už není co rušit, vrátí endpoint HTTP `404` s kódem `already_cancelled_or_sent`. Nahrání bylo buď zrušeno dříve, nebo už proběhlo a zprávy se odeslaly. Odpověď je konečná, požadavek proto neopakujte.
+
 <Note>
   Pole `datetime` uvnitř jednotlivých řádků souboru se vztahuje k dané zprávě a uplatní se při jejím zpracování. Zpracování souboru samotného řídí jen `datetime` z požadavku na URL.
 </Note>
@@ -340,6 +342,7 @@ curl -X POST https://rest-api.smsmngr.com/v1/messaging/cancel \
 | `400` | `Missing 'bulk_id' or 'filetype' or 'datetime' in request data` | Chybí povinné pole nebo má `datetime` neplatný formát. |
 | `400` | `Unsupported filetype` | `filetype` není `jsonl` ani `gz`. |
 | `500` | `Failed to generate upload URL` | URL se nepodařilo vygenerovat — požadavek zopakujte. |
+| `404` | `Already cancelled or sent` | Jen `POST /messaging/cancel`: nahrání už bylo zrušeno, nebo už proběhlo. Odpověď nese `code: already_cancelled_or_sent`. |
 
 Chyby při samotném `PUT` (například vypršelá URL nebo neodpovídající `Content-Type`) vrací úložiště přímo jako HTTP chybu bez těla ve formátu SmsManager. V takovém případě si vyžádejte novou URL a nahrání zopakujte.
 

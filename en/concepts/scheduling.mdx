@@ -23,7 +23,7 @@ SmsManager stores the message and dispatches it at the specified time. The API r
 **Important:** the `datetime` value must always be in **UTC**. If your application works in a local timezone, convert to UTC before constructing the request. For example, 10:00 AM Prague time (UTC\+2 in summer) is `08:00:00Z`.
 
 <Note>
-  Scheduling is available on all channels — SMS, Viber, and WhatsApp. The `datetime` field sits at the root of the message object, not inside the `flow`.
+  Scheduling is available on all channels, including push notifications and Facebook Messenger. The `datetime` field sits at the root of the message object, not inside the `flow`.
 </Note>
 
 ## Delivery time windows (`delivery_time`)

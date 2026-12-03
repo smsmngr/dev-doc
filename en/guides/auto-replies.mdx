@@ -4,7 +4,7 @@ sidebarTitle: "Auto-replies"
 description: "Handle replies and button clicks for a specific message with params._incoming — automatic replies by keyword or button, email forwarding, and your own webhook for incoming events."
 ---
 
-The `_incoming` object in the `params` attribute controls what happens when a recipient reacts to a specific message you sent. A reaction can be a text reply or a WhatsApp or RCS button click. You can forward the incoming event by email, send it to your own webhook, or reply to it automatically. The settings apply only to the message that contains the `_incoming` object.
+The `_incoming` object in the `params` attribute controls what happens when a recipient reacts to a specific message you sent. A reaction can be a text reply or a WhatsApp, RCS, or Facebook Messenger button click. You can forward the incoming event by email, send it to your own webhook, or reply to it automatically. The settings apply only to the message that contains the `_incoming` object.
 
 ## The `_incoming` object
 
@@ -63,8 +63,8 @@ The `email_to` field forwards every incoming reply to the addresses you specify.
 The `callback` field in the `_incoming` object receives every incoming event matched to this message:
 
 - text replies,
-- WhatsApp and RCS button clicks,
-- opt-out keywords.
+- WhatsApp, RCS, and Facebook Messenger button clicks,
+- opt-out and opt-in keywords.
 
 These events arrive in addition to the message's main `callback`, not instead of it. The payload is the standard incoming webhook event with `type: incoming`. It has the same format as `incomingReplyMessage` in the [Webhooks](/guides/webhooks) guide:
 
@@ -84,7 +84,7 @@ These events arrive in addition to the message's main `callback`, not instead of
 ]
 ```
 
-A button click also carries a `whatsapp` or `rcs` object with the pressed button.
+A button click also carries a `whatsapp`, `rcs`, or `fbm` object with the pressed button.
 
 <Note>
   Clicks on shortened links from the `_url` object are not sent to this `callback`.
@@ -102,6 +102,7 @@ The `reply` field is a map. Each key is a match value, and each value is an obje
 | `whatsapp` | string | The reply sent when the incoming message arrived over WhatsApp. Max. 1,000 characters. |
 | `rcs` | string | The reply sent when the incoming message arrived over RCS. Max. 1,000 characters. |
 | `viber` | string | The reply sent when the incoming message arrived over Viber. Max. 1,000 characters. |
+| `fbm` | string | The reply sent when the incoming message arrived over Facebook Messenger. Max. 1,000 characters. |
 | `callback` | string | A webhook URL notified only when this entry matches. |
 | `email_to` | string or array | An email address (or an array of up to 5) notified only when this entry matches. |
 
@@ -126,6 +127,7 @@ SmsManager compares the match value with the incoming reply, ignoring case. What
 | SMS | the text of the incoming message (keyword) |
 | WhatsApp | the `id` of an interactive message button (`whatsapp_text.buttons[].id`), or the payload of a template quick-reply button from `params_buttons` |
 | RCS | the button's `postback` value, or the visible button text |
+| Facebook Messenger | the text of the incoming message, or the `payload` of a quick reply or postback button |
 
 So the key `YES` catches the replies `yes`, `Yes` and `YES`.
 
@@ -138,15 +140,24 @@ Incoming events are matched to the sent message only for a limited time after se
 | Channel | Matching window |
 | --- | --- |
 | SMS | about 2 days |
-| Viber, WhatsApp, RCS | about 1 month |
+| Viber, WhatsApp, RCS, Facebook Messenger | about 1 month |
 
 Later replies are not matched to the message. They don't trigger an auto-reply, an email or the `callback` from the `_incoming` object.
 
 ---
 
-## Opt-out replies
+## Opt-out and opt-in replies
 
-The replies `STOP`, `UNSUBSCRIBE` and `SUBSCRIBE` are keywords for unsubscribing and resubscribing (opt-out). SmsManager forwards them by email to `email_to`, with the subject prefixed `[OPT-OUT]`. It also forwards them to `callback`. They never trigger an auto-reply, so don't use opt-out keywords as keys in `reply`.
+Some replies are reserved keywords for unsubscribing and resubscribing:
+
+| Reply | Meaning | Email subject prefix |
+| --- | --- | --- |
+| `STOP`, `UNSUBSCRIBE` | Unsubscribe (opt-out). | `[OPT-OUT]` |
+| `START`, `SUBSCRIBE` | Resubscribe (opt-in). It removes the number the reply came from from the opt-out list. | `[OPT-IN]` |
+
+SmsManager forwards these replies by email to `email_to` and also to `callback`. They never trigger an auto-reply, so don't use these keywords as keys in `reply`.
+
+The opt-out list holds phone numbers. On Facebook Messenger, these keywords therefore arrive as ordinary messages and do not change the opt-out list.
 
 ---
 
