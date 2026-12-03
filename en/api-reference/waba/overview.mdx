@@ -1,7 +1,7 @@
 ---
 title: "WhatsApp Business Partner API — Overview"
 sidebarTitle: "Overview"
-description: "SmsManager's WhatsApp Business Partner API lets you onboard clients to WhatsApp Business Accounts, manage their phone numbers and message templates, and read messaging, conversation and template analytics."
+description: "SmsManager's WhatsApp Business Partner API lets you onboard clients to WhatsApp Business Accounts, manage their phone numbers and message templates, read messaging, conversation and template analytics, and set up voice calls over WhatsApp."
 ---
 
 SmsManager's WhatsApp Business Partner API gives you a programmatic way to register your clients for WhatsApp Business messaging, track their onboarding progress, and then run their WhatsApp Business Accounts end to end — retrieving phone numbers, managing the full lifecycle of message templates, and reading messaging analytics — all under your partner credentials.
@@ -14,6 +14,7 @@ The API is no longer onboarding-only. Beyond signup and account lookup, it now c
 
 - **Message-template management** — create templates, create them from the Meta Template Library, edit, delete, and send live test messages.
 - **Analytics** — messaging analytics (sent / delivered), conversation analytics (counts and costs), and per-template performance (sent, delivered, read, clicked).
+- **Calling** — voice calls over WhatsApp on your number: routing calls to your SIP server, SIP credentials, and the user's call permission.
 
 Everything runs under your partner account — your clients never need direct access to SmsManager.
 
@@ -82,6 +83,56 @@ The `phone_number` mode you request at signup is now one of `manual` (the client
 | `POST` | `/whatsapp/analytics/conversations` | Get conversation analytics |
 | `POST` | `/whatsapp/analytics/templates` | Get template analytics |
 | `POST` | `/whatsapp/analytics/templates/enable` | Enable template insights |
+
+### Calling
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `POST` | `/whatsapp/calling/settings` | Configure calling |
+| `POST` | `/whatsapp/calling/info` | Get calling settings |
+| `POST` | `/whatsapp/calling/sip-credentials` | Get SIP credentials |
+| `POST` | `/whatsapp/calling/permissions` | Get call permission |
+
+## Voice calls over WhatsApp
+
+The endpoints in the Calling group turn on voice calls over WhatsApp (WhatsApp Business Calling, SIP mode) on your own WhatsApp number. These endpoints accept only the API key, not the signup `token`.
+
+1. **Point calls at your SIP server** — Call `POST /whatsapp/calling/settings` with `sip.status` `ENABLED` and a list of `sip.servers`. Meta then sends user-initiated calls as SIP INVITE (TLS) to that server. Business-initiated calls are SIP INVITEs from your server to Meta.
+2. **Set the SIP password** — Read the password Meta generated for the number with `POST /whatsapp/calling/sip-credentials`. Configure it on your SIP server for digest authentication.
+3. **Ask for call permission** — Before you call a user, send them a `whatsapp_text` message with `raw.interactive` of type `call_permission_request`. The user's answer arrives on your callback as an `incoming` event with `whatsapp.reply` = `call_permission_reply` and a `whatsapp.call_permission` object (`response`, `is_permanent`, `expiration_timestamp`, `response_source`). Check the current state with `POST /whatsapp/calling/permissions`.
+
+<Note>
+  With `sip.status` `ENABLED`, the number uses SIP only. Call control through the Graph API does not work for it.
+</Note>
+
+### Call events
+
+We deliver call events to your API key's callback URL (`default_callback_url`). The request is signed with the `X-Request-Signature` header like other webhooks, see [Webhook delivery](/concepts/webhook-delivery).
+
+```json
+{
+  "type": "call",
+  "gateway": "whatsapp",
+  "timestamp": 1760688000,
+  "sender": "420777884070",
+  "recipient": "546379815217330",
+  "call": {
+    "id": "wacid.HBgLMTIxNTU1NTM2MDQVAgARGBQ2QjYxRjdCQ0Y5QUE3QTY0MDk2NgA=",
+    "event": "terminate",
+    "direction": "USER_INITIATED",
+    "status": "COMPLETED",
+    "start_time": "1760688010",
+    "end_time": "1760688100",
+    "duration": 90,
+    "phone_number_id": "546379815217330",
+    "display_phone_number": "420226633283",
+    "user_wa_id": "420777884070",
+    "user_name": "Jan Novak"
+  }
+}
+```
+
+The `call.event` field is `connect` (call started), `terminate` (call ended) or `status` (progress of a business-initiated call, where `call.status` is `RINGING`, `ACCEPTED` or `REJECTED`). The `sender` and `recipient` fields follow the call direction. Your side is identified by `phone_number_id`.
 
 <Note>
   Individual endpoints — with parameters, request bodies, and examples — are listed in this section's sidebar, generated directly from the OpenAPI specification.

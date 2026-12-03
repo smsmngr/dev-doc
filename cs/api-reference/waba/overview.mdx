@@ -1,7 +1,7 @@
 ---
 title: "WhatsApp Business Partner API — Přehled"
 sidebarTitle: "Overview"
-description: "WhatsApp Business Partner API SmsManageru umožňuje registrovat klienty do WhatsApp Business účtů, spravovat jejich telefonní čísla a šablony zpráv a číst analytiku zpráv, konverzací i šablon."
+description: "WhatsApp Business Partner API SmsManageru umožňuje registrovat klienty do WhatsApp Business účtů, spravovat jejich telefonní čísla a šablony zpráv, číst analytiku zpráv, konverzací i šablon a nastavit hlasové hovory přes WhatsApp."
 ---
 
 WhatsApp Business Partner API SmsManageru vám dává programový způsob, jak registrovat vaše klienty pro WhatsApp Business messaging, sledovat jejich pokrok při onboardingu a poté kompletně spravovat jejich WhatsApp Business účty — získávat telefonní čísla, řídit celý životní cyklus šablon zpráv a číst analytiku zpráv — vše pod vašimi partnerskými přihlašovacími údaji.
@@ -14,6 +14,7 @@ API již není určeno pouze pro onboarding. Kromě registrace a dohledání ú�
 
 - **Správu šablon zpráv** — vytváření šablon, jejich vytváření z knihovny Meta Template Library, úpravu, mazání a odesílání ostrých testovacích zpráv.
 - **Analytiku** — analytiku zpráv (odesláno / doručeno), analytiku konverzací (počty a náklady) a výkonnost jednotlivých šablon (odesláno, doručeno, přečteno, kliknuto).
+- **Volání** — hlasové hovory přes WhatsApp na vašem čísle: nasměrování hovorů na váš SIP server, SIP přihlašovací údaje a svolení uživatele k hovoru.
 
 Všechno běží pod vaším partnerským účtem — vaši klienti nikdy nepotřebují přímý přístup k SmsManageru.
 
@@ -82,6 +83,56 @@ Režim `phone_number`, který při registraci požadujete, je nyní jeden z `man
 | `POST` | `/whatsapp/analytics/conversations` | Získání analytiky konverzací |
 | `POST` | `/whatsapp/analytics/templates` | Získání analytiky šablon |
 | `POST` | `/whatsapp/analytics/templates/enable` | Povolení statistik šablon |
+
+### Volání
+
+| Metoda | Cesta | Popis |
+| --- | --- | --- |
+| `POST` | `/whatsapp/calling/settings` | Nastavení volání |
+| `POST` | `/whatsapp/calling/info` | Zjištění nastavení volání |
+| `POST` | `/whatsapp/calling/sip-credentials` | Zjištění SIP přihlašovacích údajů |
+| `POST` | `/whatsapp/calling/permissions` | Zjištění svolení k hovoru |
+
+## Hlasové hovory přes WhatsApp
+
+Endpointy ve skupině Volání zapínají hlasové hovory přes WhatsApp (WhatsApp Business Calling, režim SIP) na vašem vlastním WhatsApp čísle. Tyto endpointy přijímají pouze API klíč, registrační `token` nikoli.
+
+1. **Nasměrujte hovory na svůj SIP server** — Zavolejte `POST /whatsapp/calling/settings` se `sip.status` `ENABLED` a seznamem `sip.servers`. Meta pak posílá hovory od uživatelů jako SIP INVITE (TLS) na tento server. Hovory od firmy jsou SIP INVITE z vašeho serveru do Mety.
+2. **Nastavte SIP heslo** — Přes `POST /whatsapp/calling/sip-credentials` načtěte heslo, které Meta pro číslo vygenerovala. Nastavte ho na svém SIP serveru pro digest autentizaci.
+3. **Vyžádejte si svolení k hovoru** — Než uživateli zavoláte, pošlete mu zprávu `whatsapp_text` s `raw.interactive` typu `call_permission_request`. Odpověď uživatele přijde na váš callback jako událost `incoming` s `whatsapp.reply` = `call_permission_reply` a objektem `whatsapp.call_permission` (`response`, `is_permanent`, `expiration_timestamp`, `response_source`). Aktuální stav ověříte přes `POST /whatsapp/calling/permissions`.
+
+<Note>
+  Při `sip.status` `ENABLED` číslo používá jen SIP. Řízení hovorů přes Graph API pro něj nefunguje.
+</Note>
+
+### Události hovorů
+
+Události hovorů doručujeme na callback URL vašeho API klíče (`default_callback_url`). Požadavek je podepsaný hlavičkou `X-Request-Signature` stejně jako ostatní webhooky, viz [Doručování webhooků](/concepts/webhook-delivery).
+
+```json
+{
+  "type": "call",
+  "gateway": "whatsapp",
+  "timestamp": 1760688000,
+  "sender": "420777884070",
+  "recipient": "546379815217330",
+  "call": {
+    "id": "wacid.HBgLMTIxNTU1NTM2MDQVAgARGBQ2QjYxRjdCQ0Y5QUE3QTY0MDk2NgA=",
+    "event": "terminate",
+    "direction": "USER_INITIATED",
+    "status": "COMPLETED",
+    "start_time": "1760688010",
+    "end_time": "1760688100",
+    "duration": 90,
+    "phone_number_id": "546379815217330",
+    "display_phone_number": "420226633283",
+    "user_wa_id": "420777884070",
+    "user_name": "Jan Novak"
+  }
+}
+```
+
+Pole `call.event` má hodnotu `connect` (hovor začal), `terminate` (hovor skončil) nebo `status` (průběh hovoru od firmy, kde `call.status` je `RINGING`, `ACCEPTED` nebo `REJECTED`). Pole `sender` a `recipient` odpovídají směru hovoru. Vaši stranu určuje `phone_number_id`.
 
 <Note>
   Jednotlivé endpointy — s parametry, těly požadavků a příklady — najdete v postranním panelu této sekce. Jsou generovány přímo z OpenAPI specifikace.
