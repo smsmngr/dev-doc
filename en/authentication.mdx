@@ -134,7 +134,7 @@ curl -X POST https://rest-api.smsmngr.com/v1/apikey/update \
 SmsManager signs webhooks with your API key's secret and sends the signature in the `X-Request-Signature` header. SmsManager always generates the secret. You can't set a value of your own.
 
 - The secret is created automatically when you save a `default_callback_url` with `POST /apikey/update`. If you later save a different URL, a new secret is generated.
-- `"default_callback_secret": null` generates a new secret. The previous one stops being valid.
+- `"default_callback_secret": null` generates a new secret. Delivery reports for messages sent before the change still arrive signed with the previous secret.
 - `"default_callback_secret": ""` turns signing off.
 
 Each key has its own secret. A child key doesn't inherit it from its parent. `GET /apikey/me` returns the current secret in the `callback_secret` field. To learn how the signature is computed and how to verify it, see [Webhook delivery](/concepts/webhook-delivery).

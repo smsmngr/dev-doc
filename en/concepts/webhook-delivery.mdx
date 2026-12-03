@@ -1,7 +1,7 @@
 ---
 title: "Webhook Delivery, Signatures, and Custom Format"
 sidebarTitle: "Webhook delivery"
-description: "How SmsManager delivers webhooks: how long it waits for a response (5 s), that it requires HTTP 2xx, how it retries (up to 5×), the X-Request-Id and X-Request-Signature headers, setting callback_secret, and building a custom request format."
+description: "How SmsManager delivers webhooks: how long it waits for a response (5 s), that it requires HTTP 2xx, how it retries (up to 5×), the X-Request-Id header, computing and verifying the X-Request-Signature signature, managing callback_secret, and building a custom request format."
 ---
 
 This page explains the **mechanics of webhook delivery** — how long SmsManager waits for your server to respond, what it treats as success, how it retries, how to verify a request's authenticity via its signature, and how to build a custom request format. For configuring the callback URL, the payload format, and the event types, see the [Webhooks](/guides/webhooks) guide.
@@ -10,7 +10,7 @@ This page explains the **mechanics of webhook delivery** — how long SmsManager
 
 ## Delivery and the expected response
 
-When an event occurs, SmsManager sends an HTTP request to your callback URL and **waits at most 5 seconds** for a response. If your server does not respond within that window, the attempt is treated as failed and queued for retry.
+When an event occurs, SmsManager sends an HTTP request to your callback URL and **waits at most 5 seconds** for a response. If your server does not respond within that window, the attempt is treated as failed and queued for retry. For a [custom format](#custom-webhook-format), you change the limit with the `timeout_ms` field.
 
 - **Only a `2xx` status code (200–299) counts as success.** The response body is never read — only the status code matters, so you don't need to return any particular content.
 - **Redirects (`3xx`) are not followed** and count as failure. Always point the callback at the final URL directly.
@@ -49,66 +49,295 @@ An event is delivered **at most 5 times** (the first attempt plus up to 4 retrie
 
 ## The X-Request-Id header
 
-Every webhook request carries an **`X-Request-Id`** header — a UUID-formatted identifier derived from the set of messages combined into that delivery. It is built as `sha256` of the sorted message IDs, whose first 32 hex characters are reformatted into a UUID.
+Every webhook request carries an **`X-Request-Id`** header — a UUID-formatted delivery identifier. SmsManager derives it from the set of events combined into the request. Their order doesn't matter. You can't compute it from the `message_id` values.
 
-- **It is stable across retries** of the same delivery and independent of message order — so you can use it as a deduplication key at the HTTP-request level.
+- **The same set of events always has the same ID.** When SmsManager re-sends the same events together after a failed attempt, the header has the same value. Use it to recognize a request you've already processed.
+- **A different mix of events means a different ID.** On a retry, events can be combined differently, for example with newer events or in smaller parts. Such a request has a different `X-Request-Id` even though it contains events you've already received. So dedupe individual events by `message_id` + `result`.
 - It is a **system header** that cannot be overridden by a custom value (see [custom format](#custom-webhook-format) below).
 
 ---
 
 ## Request signature (X-Request-Signature)
 
-If a signing secret is configured for the API key (see [callback_secret](#setting-the-signing-secret-callback_secret) below), SmsManager adds an **`X-Request-Signature`** header to every request (except `GET`). Its value is the **HMAC‑SHA256 of the exact request body**, hex-encoded, keyed with your secret:
+If your API key has a signing secret (`callback_secret`), SmsManager adds an **`X-Request-Signature`** header to the webhook request. Use it to verify that SmsManager sent the request and that its body wasn't changed on the way. To get the secret, see [Setting the signing secret](#setting-the-signing-secret-callback_secret) below.
+
+### How the signature is computed
 
 ```text
-X-Request-Signature = hex( HMAC-SHA256( secret, raw_request_body ) )
+X-Request-Signature = hex( HMAC-SHA256( callback_secret, raw_request_body ) )
 ```
 
-Verify authenticity by computing the same signature over the **raw request body exactly as received** (before JSON parsing) and comparing it to the received header in constant time:
+| Part | Value |
+| --- | --- |
+| Algorithm | HMAC-SHA256. |
+| Key | `callback_secret` — a string of 64 hexadecimal characters. Use it as text, that is 64 bytes. Don't decode it from hex into 32 bytes. |
+| Message | The HTTP request body — exactly the bytes you received. |
+| Output | 64 lowercase hexadecimal characters. No prefix, not Base64. |
 
-```javascript Verify the signature (Node.js)
+### What the signature covers
+
+- The signature is computed over the **whole body of one HTTP request**, not over individual events. In the default format, the body is a JSON array of up to 100 events.
+- For a [custom format](#custom-webhook-format), the final rendered body is signed, whether it's JSON or `application/x-www-form-urlencoded`.
+- The URL and the headers aren't part of the signature. The signature contains no timestamp, so the same body always has the same signature. Idempotent event handling is what protects you against a replay of the same request.
+
+### When the header is missing
+
+SmsManager doesn't add the `X-Request-Signature` header when:
+
+- the API key has no signing secret, which means signing is off,
+- the request uses the `GET` method, because it has no body,
+- it's the [verification request](#verification-request-when-you-save-a-url) sent when you save `default_callback_url`.
+
+If you require a signature, reject any request with events that lacks this header.
+
+### Which secret is used
+
+One request is always signed with one secret. Which one depends on the event type:
+
+| Event | Signed with |
+| --- | --- |
+| Status of a sent message (`sentMessage`) | The secret the API key had at the moment you sent the message. |
+| Incoming message and reply (`incomingMessage`, `incomingReplyMessage`), WhatsApp call events | The API key's current secret. A secret change takes effect within about a minute. |
+
+So a delivery report for a message sent before a secret change arrives signed with the previous secret. Turning signing on works the same way: delivery reports for messages sent before you turned it on arrive unsigned. The default callback URL behaves similarly — a message's statuses go to the URL that was set when you sent it.
+
+<Warning>
+  After you change the secret, temporarily accept signatures made with both the previous and the new secret. Stop accepting the previous secret once the delivery reports for messages sent before the change have arrived.
+</Warning>
+
+### Child keys
+
+- Each API key has its own secret. A child key doesn't inherit its parent's secret or `default_callback_url`.
+- Webhooks for messages sent by a child key are signed with the child key's secret. This also applies to replies to those messages.
+- An incoming message that isn't a reply to a sent message belongs to the key that owns the number. If a child key uses its parent's number, such a message arrives at the parent key's URL and is signed with the parent's secret.
+
+### Verifying the signature
+
+1. Read the raw request body as bytes — before anything parses it.
+2. Compute its HMAC-SHA256 with the secret as the key and write the result as hex.
+3. Compare it with the `X-Request-Signature` header using a constant-time comparison function.
+4. Parse the body only after the verification succeeds. If the signature doesn't match, respond with `401`, for example.
+
+Each example is a complete webhook endpoint. It also accepts the unsigned [verification request](#verification-request-when-you-save-a-url) with the body `[]`.
+
+<CodeGroup>
+
+```javascript Node.js
 import crypto from "node:crypto";
+import http from "node:http";
+
+const SECRET = process.env.SMSMANAGER_CALLBACK_SECRET; // me.callback_secret from GET /apikey/me
 
 function verifySignature(rawBody, signatureHeader, secret) {
-  const expected = crypto
-    .createHmac("sha256", secret)
-    .update(rawBody, "utf8")   // rawBody = the exact body bytes, not re-serialized JSON
-    .digest("hex");
-  const a = Buffer.from(expected, "hex");
-  const b = Buffer.from(signatureHeader ?? "", "hex");
+  if (typeof signatureHeader !== "string") return false;
+  const expected = crypto.createHmac("sha256", secret).update(rawBody).digest("hex");
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(signatureHeader, "utf8");
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-// Test vector: HMAC-SHA256(secret="secret", body="body")
-// = dc46983557fea127b43af721467eb9b3fde2338fe3e14f51952aa8478c13d355
+http.createServer((req, res) => {
+  const chunks = [];
+  req.on("data", (chunk) => chunks.push(chunk));
+  req.on("end", () => {
+    const rawBody = Buffer.concat(chunks); // the exact body bytes
+
+    // Verification request sent when the URL is saved: an unsigned empty array
+    if (rawBody.toString("utf8") === "[]") {
+      res.writeHead(200).end();
+      return;
+    }
+
+    if (!verifySignature(rawBody, req.headers["x-request-signature"], SECRET)) {
+      res.writeHead(401).end();
+      return;
+    }
+
+    const events = JSON.parse(rawBody.toString("utf8")); // parse only after verifying
+    res.writeHead(200).end();
+    // process the events asynchronously
+  });
+}).listen(process.env.PORT ?? 3000);
 ```
 
-<Warning>
-  Always compute the signature over the **raw body bytes** you received — not over the result of deserializing and re-serializing the JSON. Reordering keys or changing whitespace would change the HMAC input and the signature would not match.
-</Warning>
+```php PHP
+<?php
+$secret = getenv('SMSMANAGER_CALLBACK_SECRET'); // me.callback_secret from GET /apikey/me
+
+$rawBody = file_get_contents('php://input'); // the exact body bytes
+$signature = $_SERVER['HTTP_X_REQUEST_SIGNATURE'] ?? '';
+
+// Verification request sent when the URL is saved: an unsigned empty array
+if ($rawBody === '[]') {
+    http_response_code(200);
+    exit;
+}
+
+$expected = hash_hmac('sha256', $rawBody, $secret); // 64 lowercase hex characters
+if (!hash_equals($expected, $signature)) {
+    http_response_code(401);
+    exit;
+}
+
+$events = json_decode($rawBody, true); // parse only after verifying
+http_response_code(200);
+// process the events asynchronously
+```
+
+```python Python
+import hashlib
+import hmac
+import json
+import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+SECRET = os.environ["SMSMANAGER_CALLBACK_SECRET"]  # me.callback_secret from GET /apikey/me
+
+
+def verify_signature(raw_body, signature_header, secret):
+    expected = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected.encode("utf-8"), (signature_header or "").encode("utf-8"))
+
+
+class WebhookHandler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        raw_body = self.rfile.read(length)  # the exact body bytes
+
+        # Verification request sent when the URL is saved: an unsigned empty array
+        if raw_body == b"[]":
+            self.send_response(200)
+            self.end_headers()
+            return
+
+        if not verify_signature(raw_body, self.headers.get("X-Request-Signature"), SECRET):
+            self.send_response(401)
+            self.end_headers()
+            return
+
+        events = json.loads(raw_body)  # parse only after verifying
+        self.send_response(200)
+        self.end_headers()
+        # process the events asynchronously
+
+
+HTTPServer(("", int(os.environ.get("PORT", 3000))), WebhookHandler).serve_forever()
+```
+
+</CodeGroup>
 
 <Note>
-  `GET` requests are **not signed** (they have no body). If no secret is set for the key, the `X-Request-Signature` header is not added at all.
+  When you respond with anything other than `2xx`, SmsManager delivers the request again according to the rules in [Retries on failure](#retries-on-failure). So a short verification outage, for example while you swap the secret, doesn't lose events.
 </Note>
+
+### Check values
+
+Test your implementation against these values. The simplest check:
+
+| Input | Value |
+| --- | --- |
+| Secret | `secret` |
+| Body | `body` |
+| Signature | `dc46983557fea127b43af721467eb9b3fde2338fe3e14f51952aa8478c13d355` |
+
+The command line gives the same result:
+
+```bash Check computation
+printf '%s' 'body' | openssl dgst -sha256 -hmac 'secret'
+# SHA2-256(stdin)= dc46983557fea127b43af721467eb9b3fde2338fe3e14f51952aa8478c13d355
+```
+
+The second check uses a body in the form SmsManager actually sends: JSON on a single line, without spaces, UTF-8 encoded. The secret is `3f1c9a0d8e7b64520f4a1b2c3d4e5f60718293a4b5c6d7e8f9012345a6b7c8d9`.
+
+```http Signed webhook request
+POST /webhooks/sms HTTP/1.1
+Content-Type: application/json
+User-Agent: SmsManager (https://smsmanager.com)
+X-Request-Id: ce6bb736-2d29-f5b6-9aa2-846f87306658
+X-Request-Signature: b797b0d9eef705cff6ea96c2df07bd9491c40c09fc77fef2509982a927659e67
+
+[{"request_id":"bc36f3d1-d284-463a-921b-a3560c154649","message_id":"e27ff0ac-87b5-4e1d-b644-5fc6029e2a11","gateway":"sms","timestamp":1700000000,"payload":{"order_id":"ORD-123","note":"Děkujeme"},"type":"outgoing","to":{"phone_number":"420777123456"},"result":"delivered","sms":{"gateway":"high","sender":"Eshop","country":230,"operator":1,"price_czk":0.95,"price_eur":0.04,"count":1}}]
+```
+
+The body is 387 bytes long. The `ě` character in the `payload` field takes two bytes in UTF-8 and goes into the signature exactly like that, not as `ě`.
+
+### Common causes of a signature mismatch
+
+- **You compute the signature from parsed JSON.** Once you parse the body and serialize it again, the whitespace, the key order, or the encoding of non-ASCII characters changes. Use the raw body. Watch out for middleware that parses the body before you get to it.
+- **You decode the secret from hex into bytes.** The key is the whole 64-character string exactly as `GET /apikey/me` returns it.
+- **You changed the body.** Don't trim whitespace, and don't change the encoding or the line endings.
+- **You compare a different notation.** The signature is 64 lowercase hexadecimal characters, not uppercase and not Base64.
+- **You use another key's secret.** Every key, including a child key, has its own secret.
+- **The secret changed.** A new one is created when you save a different `default_callback_url` or send `"default_callback_secret": null`. Delivery reports for older messages are still signed with the previous secret.
+- **A proxy or an application firewall** in front of your server changes the body on the way.
+- **The header is missing.** The key has no secret, the request uses the `GET` method, or it's the verification request.
 
 ---
 
 ## Setting the signing secret (callback_secret)
 
-Set the signing secret as the **`default_callback_secret`** field on the API key via the SmsManager REST API — the same way you set the [default callback URL](/guides/webhooks):
+SmsManager always generates the signing secret. It's 64 random hexadecimal characters. You can't set a value of your own. The secret signs all of the API key's webhooks — to the default URL and to the URL in a message's `callback` field.
 
-```bash Set the signing secret
+You manage the secret with `POST /apikey/update` in the [REST API](/api-reference/rest/overview):
+
+| What you send | What happens |
+| --- | --- |
+| `default_callback_url` with an address different from the saved one | The URL is saved and a new secret is generated. So saving a URL for the first time turns signing on. |
+| `"default_callback_secret": null` | A new secret is generated. |
+| `"default_callback_secret": ""` | The secret is deleted and signing is turned off. |
+| `default_callback_secret` with any other value | The value isn't saved. |
+
+Saving the same URL that is already saved doesn't change the secret. Clearing `default_callback_url` doesn't remove the secret.
+
+```bash Generate a new secret
 curl -X POST https://rest-api.smsmngr.com/v1/apikey/update \
   -H "x-api-key: YOUR_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "default_callback_secret": "your-secret-value"
+    "default_callback_secret": null
   }'
 ```
 
-Once the secret is set, all webhooks sent by that API key are signed with the `X-Request-Signature` header. The secret has no default value — until you set it, requests are not signed. Keep it secret; rotate it by calling `apikey/update` again with a new value.
+The `POST /apikey/update` response doesn't contain the secret. `GET /apikey/me` returns the current value in the `me.callback_secret` field. An empty value means signing is off.
 
-To check whether signing is enabled for a key, call `GET /apikey/me`. The response includes the `callback_secret` field with the current secret (64 hex characters). If the field is empty, signing is off. Protect this response as carefully as the secret itself.
+```bash Read the current secret
+curl https://rest-api.smsmngr.com/v1/apikey/me \
+  -H "x-api-key: YOUR_API_KEY"
+```
+
+You manage a child key's secret with the same call and the `apikey` field. The child key reads its own secret with `GET /apikey/me`. The `GET /apikey/list` listing doesn't return secrets.
+
+<Warning>
+  Protect the `GET /apikey/me` response as carefully as the secret itself. Don't store the secret in your code or in version control.
+</Warning>
+
+### Verification request when you save a URL
+
+Every time you save a non-empty `default_callback_url`, SmsManager first verifies that the address responds. It sends this request to it:
+
+```http Verification request
+POST /webhooks/sms HTTP/1.1
+Content-Type: application/json
+User-Agent: SmsManager (https://smsmanager.com)
+
+[]
+```
+
+- The body is an empty JSON array `[]`. It contains no events.
+- The request is **not signed** and doesn't carry the `X-Request-Id` header either.
+- The URL is saved only if your endpoint responds with a `2xx` status within 5 seconds. Redirects aren't followed.
+- If the verification fails, `POST /apikey/update` still returns `200` with `"success": true` and a `warning` field with the text `callback URL not saved (unreachable)`. The URL isn't saved, and no new secret is created because of it.
+
+An endpoint that rejects every request without a valid signature doesn't pass the verification. So accept the unsigned request with the body `[]` and respond with `200`. It carries no events, so there's nothing to process.
+
+### How to turn signing on
+
+1. Deploy an endpoint that responds with `2xx` to an unsigned `POST` with the body `[]`.
+2. Save the address with `POST /apikey/update` in the `default_callback_url` field. This creates the secret.
+3. Right after that, read the secret with `GET /apikey/me` and store it in your endpoint's configuration.
+4. From then on, reject requests with events that don't have a valid signature.
+
+After step 2, SmsManager starts signing webhooks, so don't delay step 3. If the key has no secret and you aren't changing the URL — for example because you send webhooks only to the URL in each message's `callback` field — turn signing on by sending `"default_callback_secret": null`.
 
 ---
 
@@ -195,7 +424,7 @@ The `GET` method — the rendered value is appended as a query string:
 
 ### Limits
 
-- The whole `callback` definition must serialize to **at most 8192 bytes**; the resulting rendered body to **at most 1 MiB**.
+- The whole `callback` definition must serialize to **at most 8192 bytes**; the resulting rendered body to **at most 1 MiB**. A larger body isn't sent, and the delivery isn't retried.
 - For the `GET` method the rendered value goes into the query string — no body, no `Content-Type` header, and no signature; `batch_size` is 1.
 - The system headers `User-Agent` and `X-Request-Id` (always) and `X-Request-Signature` (when a secret is set, except for `GET`) are added automatically. `X-Request-Id` always takes precedence over a custom header of the same name.
 
@@ -213,7 +442,7 @@ The `GET` method — the rendered value is appended as a query string:
   </Card>
 
   <Card title="Message IDs and request IDs" icon="fingerprint" href="/concepts/message-ids">
-    How the identifiers that webhooks and X-Request-Id are built from are composed.
+    How the `message_id` and `request_id` identifiers carried by webhooks are composed.
   </Card>
 
   <Card title="Request acceptance" icon="inbox" href="/concepts/request-acceptance">

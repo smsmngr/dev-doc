@@ -1,7 +1,7 @@
 ---
 title: "Doručování webhooků"
 sidebarTitle: "Doručování webhooků"
-description: "Jak SmsManager doručuje webhooky: jak dlouho čeká na odpověď (5 s), že vyžaduje HTTP 2xx, jak opakuje volání (až 5×), hlavičky X-Request-Id a X-Request-Signature, nastavení callback_secret a sestavení vlastního formátu požadavku."
+description: "Jak SmsManager doručuje webhooky: jak dlouho čeká na odpověď (5 s), že vyžaduje HTTP 2xx, jak opakuje volání (až 5×), hlavička X-Request-Id, výpočet a ověření podpisu X-Request-Signature, správa callback_secret a sestavení vlastního formátu požadavku."
 ---
 
 Tato stránka popisuje **mechaniku doručování webhooků** — jak dlouho SmsManager čeká na odpověď vašeho serveru, co považuje za úspěch, jak volání opakuje, jak ověřit pravost požadavku přes podpis a jak si sestavit vlastní formát požadavku. Nastavení callback URL, formát payloadu a typy událostí najdete v návodu [Webhooky](/guides/webhooks).
@@ -10,7 +10,7 @@ Tato stránka popisuje **mechaniku doručování webhooků** — jak dlouho SmsM
 
 ## Doručení a očekávaná odpověď
 
-Když nastane událost, SmsManager pošle na vaši callback URL HTTP požadavek a **čeká na odpověď nejvýše 5 sekund**. Pokud váš server do této doby neodpoví, pokus je považován za neúspěšný a zařazen k opakování.
+Když nastane událost, SmsManager pošle na vaši callback URL HTTP požadavek a **čeká na odpověď nejvýše 5 sekund**. Pokud váš server do této doby neodpoví, pokus je považován za neúspěšný a zařazen k opakování. U [vlastního formátu](#vlastní-formát-webhooku) limit změníte polem `timeout_ms`.
 
 - **Za úspěch se považuje pouze stavový kód `2xx` (200–299).** Tělo odpovědi se vůbec nečte — rozhoduje jen stavový kód. Nemusíte tedy vracet žádný konkrétní obsah.
 - **Přesměrování (`3xx`) se nenásleduje** a počítá se jako neúspěch. Uvádějte proto přímo finální URL.
@@ -49,66 +49,295 @@ Zpráva je doručena **nejvýše 5×** (první pokus a až 4 opakování). Mezi 
 
 ## Hlavička X-Request-Id
 
-Každý webhook požadavek nese hlavičku **`X-Request-Id`** — identifikátor ve formátu UUID odvozený ze sady zpráv, které jsou v daném doručení spojeny. Vzniká jako `sha256` ze seřazených ID zpráv, z něhož se prvních 32 hex znaků přeformátuje do tvaru UUID.
+Každý webhook požadavek nese hlavičku **`X-Request-Id`** — identifikátor doručení ve formátu UUID. SmsManager ho odvozuje ze sady událostí, které jsou v požadavku spojené. Na jejich pořadí nezáleží. Z hodnot `message_id` ho spočítat nelze.
 
-- **Je stabilní napříč opakováními** téhož doručení a nezávisí na pořadí zpráv — díky tomu jej lze použít jako klíč pro deduplikaci na úrovni HTTP požadavku.
+- **Stejná sada událostí má vždy stejné ID.** Když SmsManager po neúspěšném pokusu pošle znovu tytéž události pohromadě, hlavička má stejnou hodnotu. Poznáte podle ní požadavek, který jste už zpracovali.
+- **Jiné složení požadavku znamená jiné ID.** Při opakování se události mohou spojit jinak, například s novějšími událostmi nebo po menších částech. Takový požadavek má jiné `X-Request-Id`, i když obsahuje události, které jste už dostali. Jednotlivé události proto deduplikujte podle `message_id` + `result`.
 - Jde o **systémovou hlavičku**, kterou nelze přepsat vlastní hodnotou (viz [vlastní formát](#vlastní-formát-webhooku) níže).
 
 ---
 
 ## Podpis požadavku (X-Request-Signature)
 
-Pokud je pro API klíč nastaveno podpisové tajemství (viz [callback_secret](#nastavení-podpisového-tajemství-callback_secret) níže), přidá SmsManager ke každému požadavku (kromě `GET`) hlavičku **`X-Request-Signature`**. Její hodnota je **HMAC‑SHA256 z přesného těla požadavku**, zakódovaná v hexadecimální podobě, kde klíčem je vaše tajemství:
+Má-li váš API klíč podpisové tajemství (`callback_secret`), přidá SmsManager k webhook požadavku hlavičku **`X-Request-Signature`**. Podle ní ověříte, že požadavek poslal SmsManager a že se jeho tělo cestou nezměnilo. Jak tajemství získat, popisuje sekce [Nastavení podpisového tajemství](#nastavení-podpisového-tajemství-callback_secret) níže.
+
+### Jak se podpis počítá
 
 ```text
-X-Request-Signature = hex( HMAC-SHA256( secret, raw_request_body ) )
+X-Request-Signature = hex( HMAC-SHA256( callback_secret, raw_request_body ) )
 ```
 
-Pravost ověříte tak, že si stejný podpis spočítáte nad **surovým tělem požadavku přesně tak, jak dorazilo** (před parsováním JSON) a porovnáte jej v konstantním čase s přijatou hlavičkou:
+| Část | Hodnota |
+| --- | --- |
+| Algoritmus | HMAC-SHA256. |
+| Klíč | `callback_secret` — řetězec 64 hexadecimálních znaků. Použijte ho jako text, tedy 64 bajtů. Nepřevádějte ho z hexadecimálního zápisu na 32 bajtů. |
+| Zpráva | Tělo HTTP požadavku — přesně ty bajty, které dorazily. |
+| Výstup | 64 malých hexadecimálních znaků. Bez prefixu, ne Base64. |
 
-```javascript Ověření podpisu (Node.js)
+### Co podpis pokrývá
+
+- Podpis se počítá z **celého těla jednoho HTTP požadavku**, ne z jednotlivých událostí. Ve výchozím formátu je tělem JSON pole až 100 událostí.
+- U [vlastního formátu](#vlastní-formát-webhooku) se podepisuje výsledné vykreslené tělo, ať je to JSON, nebo `application/x-www-form-urlencoded`.
+- URL ani hlavičky do podpisu nevstupují. Podpis neobsahuje čas, takže stejné tělo má vždy stejný podpis. Proti opakovanému přehrání téhož požadavku vás chrání idempotentní zpracování událostí.
+
+### Kdy hlavička chybí
+
+SmsManager hlavičku `X-Request-Signature` nepřidá, když:
+
+- API klíč nemá podpisové tajemství, tedy podepisování je vypnuté,
+- požadavek jde metodou `GET`, protože nemá tělo,
+- jde o [ověřovací požadavek](#ověřovací-požadavek-při-uložení-url) při ukládání `default_callback_url`.
+
+Pokud podpis vyžadujete, požadavek s událostmi bez této hlavičky odmítněte.
+
+### Které tajemství se použije
+
+Jeden požadavek je vždy podepsaný jedním tajemstvím. Které to je, závisí na typu události:
+
+| Událost | Čím je podepsaná |
+| --- | --- |
+| Stav odeslané zprávy (`sentMessage`) | Tajemstvím, které měl API klíč ve chvíli, kdy jste zprávu odeslali. |
+| Příchozí zpráva a odpověď (`incomingMessage`, `incomingReplyMessage`), události hovorů WhatsApp | Aktuálním tajemstvím API klíče. Změna tajemství se projeví zhruba do minuty. |
+
+Doručenka ke zprávě odeslané před změnou tajemství proto přijde podepsaná původním tajemstvím. Stejně je to se zapnutím podepisování: doručenky ke zprávám odeslaným před zapnutím přijdou bez podpisu. Podobně se chová i výchozí callback URL — stavy zprávy jdou na URL, která platila při jejím odeslání.
+
+<Warning>
+  Po změně tajemství přechodně přijímejte podpisy vytvořené původním i novým tajemstvím. Původní tajemství přestaňte přijímat, až doběhnou doručenky ke zprávám odeslaným před změnou.
+</Warning>
+
+### Podřízené klíče
+
+- Každý API klíč má vlastní tajemství. Podřízený klíč nedědí tajemství ani `default_callback_url` nadřazeného klíče.
+- Webhooky ke zprávám odeslaným podřízeným klíčem se podepisují tajemstvím podřízeného klíče. Platí to i pro odpovědi na tyto zprávy.
+- Příchozí zpráva, která není odpovědí na odeslanou zprávu, patří klíči, kterému patří číslo. Používá-li podřízený klíč číslo nadřazeného klíče, přijde taková zpráva na URL nadřazeného klíče a je podepsaná jeho tajemstvím.
+
+### Ověření podpisu
+
+1. Přečtěte surové tělo požadavku jako bajty — dřív, než ho cokoli naparsuje.
+2. Spočítejte z něj HMAC-SHA256 s tajemstvím jako klíčem a výsledek zapište hexadecimálně.
+3. Porovnejte ho s hlavičkou `X-Request-Signature` funkcí, která porovnává v konstantním čase.
+4. Tělo parsujte až po úspěšném ověření. Když podpis nesouhlasí, odpovězte například `401`.
+
+Každý z příkladů je úplný webhook endpoint. Přijme i nepodepsaný [ověřovací požadavek](#ověřovací-požadavek-při-uložení-url) s tělem `[]`.
+
+<CodeGroup>
+
+```javascript Node.js
 import crypto from "node:crypto";
+import http from "node:http";
+
+const SECRET = process.env.SMSMANAGER_CALLBACK_SECRET; // me.callback_secret z GET /apikey/me
 
 function verifySignature(rawBody, signatureHeader, secret) {
-  const expected = crypto
-    .createHmac("sha256", secret)
-    .update(rawBody, "utf8")   // rawBody = přesné bajty těla, ne přeserializovaný JSON
-    .digest("hex");
-  const a = Buffer.from(expected, "hex");
-  const b = Buffer.from(signatureHeader ?? "", "hex");
+  if (typeof signatureHeader !== "string") return false;
+  const expected = crypto.createHmac("sha256", secret).update(rawBody).digest("hex");
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(signatureHeader, "utf8");
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-// Kontrolní vektor: HMAC-SHA256(secret="secret", body="body")
-// = dc46983557fea127b43af721467eb9b3fde2338fe3e14f51952aa8478c13d355
+http.createServer((req, res) => {
+  const chunks = [];
+  req.on("data", (chunk) => chunks.push(chunk));
+  req.on("end", () => {
+    const rawBody = Buffer.concat(chunks); // přesné bajty těla
+
+    // Ověřovací požadavek při ukládání URL: nepodepsané prázdné pole
+    if (rawBody.toString("utf8") === "[]") {
+      res.writeHead(200).end();
+      return;
+    }
+
+    if (!verifySignature(rawBody, req.headers["x-request-signature"], SECRET)) {
+      res.writeHead(401).end();
+      return;
+    }
+
+    const events = JSON.parse(rawBody.toString("utf8")); // parsujte až po ověření
+    res.writeHead(200).end();
+    // události zpracujte asynchronně
+  });
+}).listen(process.env.PORT ?? 3000);
 ```
 
-<Warning>
-  Podpis počítejte vždy nad **surovými bajty těla**, které jste přijali — nikoli nad výsledkem, který získáte po deserializaci a opětovné serializaci JSON. Přeuspořádání klíčů nebo změna mezer by změnily vstup HMAC a podpis by neseděl.
-</Warning>
+```php PHP
+<?php
+$secret = getenv('SMSMANAGER_CALLBACK_SECRET'); // me.callback_secret z GET /apikey/me
+
+$rawBody = file_get_contents('php://input'); // přesné bajty těla
+$signature = $_SERVER['HTTP_X_REQUEST_SIGNATURE'] ?? '';
+
+// Ověřovací požadavek při ukládání URL: nepodepsané prázdné pole
+if ($rawBody === '[]') {
+    http_response_code(200);
+    exit;
+}
+
+$expected = hash_hmac('sha256', $rawBody, $secret); // 64 malých hex znaků
+if (!hash_equals($expected, $signature)) {
+    http_response_code(401);
+    exit;
+}
+
+$events = json_decode($rawBody, true); // parsujte až po ověření
+http_response_code(200);
+// události zpracujte asynchronně
+```
+
+```python Python
+import hashlib
+import hmac
+import json
+import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+SECRET = os.environ["SMSMANAGER_CALLBACK_SECRET"]  # me.callback_secret z GET /apikey/me
+
+
+def verify_signature(raw_body, signature_header, secret):
+    expected = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected.encode("utf-8"), (signature_header or "").encode("utf-8"))
+
+
+class WebhookHandler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        raw_body = self.rfile.read(length)  # přesné bajty těla
+
+        # Ověřovací požadavek při ukládání URL: nepodepsané prázdné pole
+        if raw_body == b"[]":
+            self.send_response(200)
+            self.end_headers()
+            return
+
+        if not verify_signature(raw_body, self.headers.get("X-Request-Signature"), SECRET):
+            self.send_response(401)
+            self.end_headers()
+            return
+
+        events = json.loads(raw_body)  # parsujte až po ověření
+        self.send_response(200)
+        self.end_headers()
+        # události zpracujte asynchronně
+
+
+HTTPServer(("", int(os.environ.get("PORT", 3000))), WebhookHandler).serve_forever()
+```
+
+</CodeGroup>
 
 <Note>
-  Požadavky metodou `GET` **nejsou podepsané** (nemají tělo). Pokud pro klíč není nastavené tajemství, hlavička `X-Request-Signature` se vůbec nepřidává.
+  Požadavek, na který odpovíte jinak než `2xx`, SmsManager doručuje znovu podle pravidel v sekci [Opakování při selhání](#opakování-při-selhání). Krátký výpadek ověřování, například při výměně tajemství, tedy neznamená ztrátu událostí.
 </Note>
+
+### Kontrolní hodnoty
+
+Svou implementaci si ověřte na těchto hodnotách. Nejjednodušší kontrola:
+
+| Vstup | Hodnota |
+| --- | --- |
+| Tajemství | `secret` |
+| Tělo | `body` |
+| Podpis | `dc46983557fea127b43af721467eb9b3fde2338fe3e14f51952aa8478c13d355` |
+
+Stejný výsledek dá příkazová řádka:
+
+```bash Kontrolní výpočet
+printf '%s' 'body' | openssl dgst -sha256 -hmac 'secret'
+# SHA2-256(stdin)= dc46983557fea127b43af721467eb9b3fde2338fe3e14f51952aa8478c13d355
+```
+
+Druhá kontrola používá tělo v podobě, v jaké ho SmsManager skutečně posílá: JSON na jednom řádku, bez mezer, v kódování UTF-8. Tajemství je `3f1c9a0d8e7b64520f4a1b2c3d4e5f60718293a4b5c6d7e8f9012345a6b7c8d9`.
+
+```http Podepsaný webhook požadavek
+POST /webhooks/sms HTTP/1.1
+Content-Type: application/json
+User-Agent: SmsManager (https://smsmanager.com)
+X-Request-Id: ce6bb736-2d29-f5b6-9aa2-846f87306658
+X-Request-Signature: b797b0d9eef705cff6ea96c2df07bd9491c40c09fc77fef2509982a927659e67
+
+[{"request_id":"bc36f3d1-d284-463a-921b-a3560c154649","message_id":"e27ff0ac-87b5-4e1d-b644-5fc6029e2a11","gateway":"sms","timestamp":1700000000,"payload":{"order_id":"ORD-123","note":"Děkujeme"},"type":"outgoing","to":{"phone_number":"420777123456"},"result":"delivered","sms":{"gateway":"high","sender":"Eshop","country":230,"operator":1,"price_czk":0.95,"price_eur":0.04,"count":1}}]
+```
+
+Tělo má 387 bajtů. Znak `ě` v poli `payload` zabírá v UTF-8 dva bajty a do podpisu vstupuje právě takto, ne jako `ě`.
+
+### Časté příčiny nesouhlasu podpisu
+
+- **Podpis počítáte z naparsovaného JSON.** Jakmile tělo naparsujete a znovu serializujete, změní se mezery, pořadí klíčů nebo zápis znaků mimo ASCII. Použijte surové tělo. Pozor na middleware, který tělo naparsuje dřív, než se k němu dostanete.
+- **Tajemství převádíte z hexadecimálního zápisu na bajty.** Klíčem je celý 64znakový řetězec tak, jak ho vrací `GET /apikey/me`.
+- **Tělo jste upravili.** Neořezávejte bílé znaky, neměňte kódování ani konce řádků.
+- **Porovnáváte jiný zápis.** Podpis je 64 malých hexadecimálních znaků, ne velká písmena a ne Base64.
+- **Používáte tajemství jiného klíče.** Každý klíč, i podřízený, má vlastní tajemství.
+- **Tajemství se změnilo.** Nové vznikne, když uložíte jinou `default_callback_url` nebo pošlete `"default_callback_secret": null`. Doručenky ke starším zprávám jsou dál podepsané původním tajemstvím.
+- **Tělo po cestě mění proxy nebo aplikační firewall** před vaším serverem.
+- **Hlavička chybí.** Klíč nemá tajemství, požadavek jde metodou `GET`, nebo jde o ověřovací požadavek.
 
 ---
 
 ## Nastavení podpisového tajemství (callback_secret)
 
-Podpisové tajemství nastavíte jako pole **`default_callback_secret`** na API klíči přes SmsManager REST API — stejným způsobem jako [výchozí callback URL](/guides/webhooks):
+Podpisové tajemství vždy generuje SmsManager. Je to 64 náhodných hexadecimálních znaků. Vlastní hodnotu nastavit nelze. Tajemství podepisuje všechny webhooky API klíče — na výchozí URL i na URL z pole `callback` jednotlivé zprávy.
 
-```bash Nastavit podpisové tajemství
+Tajemství spravujete přes `POST /apikey/update` v [REST API](/api-reference/rest/overview):
+
+| Co pošlete | Co se stane |
+| --- | --- |
+| `default_callback_url` s jinou adresou, než je uložená | URL se uloží a vygeneruje se nové tajemství. První uložení URL tak podepisování zapne. |
+| `"default_callback_secret": null` | Vygeneruje se nové tajemství. |
+| `"default_callback_secret": ""` | Tajemství se smaže a podepisování se vypne. |
+| `default_callback_secret` s jinou hodnotou | Hodnota se neuloží. |
+
+Uložení stejné URL, jaká už uložená je, tajemství nemění. Smazáním `default_callback_url` tajemství nezaniká.
+
+```bash Vygenerovat nové tajemství
 curl -X POST https://rest-api.smsmngr.com/v1/apikey/update \
   -H "x-api-key: YOUR_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "default_callback_secret": "vase-tajne-heslo"
+    "default_callback_secret": null
   }'
 ```
 
-Jakmile je tajemství nastavené, jsou všechny webhooky odeslané tímto API klíčem podepsané hlavičkou `X-Request-Signature`. Tajemství nemá žádnou výchozí hodnotu — dokud jej nenastavíte, požadavky se nepodepisují. Uchovávejte jej v tajnosti; rotaci provedete opětovným voláním `apikey/update` s novou hodnotou.
+Odpověď na `POST /apikey/update` tajemství neobsahuje. Aktuální hodnotu vrací `GET /apikey/me` v poli `me.callback_secret`. Prázdná hodnota znamená, že podepisování je vypnuté.
 
-Zda je podepisování pro klíč zapnuté, zjistíte přes `GET /apikey/me`. Odpověď obsahuje pole `callback_secret` s aktuálním tajemstvím (64 hexadecimálních znaků). Pokud je pole prázdné, podepisování je vypnuté. Odpověď proto chraňte stejně jako samotné tajemství.
+```bash Přečíst aktuální tajemství
+curl https://rest-api.smsmngr.com/v1/apikey/me \
+  -H "x-api-key: YOUR_API_KEY"
+```
+
+Tajemství podřízeného klíče spravujete stejným voláním s polem `apikey`. Přečte si ho podřízený klíč sám přes `GET /apikey/me`. Výpis `GET /apikey/list` tajemství nevrací.
+
+<Warning>
+  Odpověď `GET /apikey/me` chraňte stejně jako samotné tajemství. Tajemství neukládejte do kódu ani do verzovacího systému.
+</Warning>
+
+### Ověřovací požadavek při uložení URL
+
+Při každém uložení neprázdné `default_callback_url` SmsManager nejdřív ověří, že adresa odpovídá. Pošle na ni tento požadavek:
+
+```http Ověřovací požadavek
+POST /webhooks/sms HTTP/1.1
+Content-Type: application/json
+User-Agent: SmsManager (https://smsmanager.com)
+
+[]
+```
+
+- Tělo je prázdné JSON pole `[]`. Neobsahuje žádné události.
+- Požadavek **není podepsaný** a nenese ani hlavičku `X-Request-Id`.
+- URL se uloží, jen když váš endpoint do 5 sekund odpoví stavem `2xx`. Přesměrování se nenásleduje.
+- Když ověření selže, vrátí `POST /apikey/update` přesto `200` s `"success": true` a s polem `warning` s textem `callback URL not saved (unreachable)`. URL se neuloží a nové tajemství kvůli ní nevznikne.
+
+Endpoint, který odmítá každý požadavek bez platného podpisu, ověřením neprojde. Nepodepsaný požadavek s tělem `[]` proto přijměte a odpovězte `200`. Nenese žádné události, takže není co zpracovat.
+
+### Postup zapnutí podepisování
+
+1. Nasaďte endpoint, který na nepodepsaný `POST` s tělem `[]` odpoví `2xx`.
+2. Uložte adresu přes `POST /apikey/update` v poli `default_callback_url`. Tím vznikne tajemství.
+3. Hned poté načtěte tajemství přes `GET /apikey/me` a uložte ho do konfigurace endpointu.
+4. Od té chvíle odmítejte požadavky s událostmi, které nemají platný podpis.
+
+Po kroku 2 začne SmsManager webhooky podepisovat, proto s krokem 3 neotálejte. Pokud klíč tajemství nemá a URL neměníte — například posíláte webhooky jen na URL z pole `callback` jednotlivých zpráv — zapněte podepisování voláním s `"default_callback_secret": null`.
 
 ---
 
@@ -195,7 +424,7 @@ Metoda `GET` — vykreslená hodnota se připojí jako query řetězec:
 
 ### Omezení
 
-- Celá definice `callback` musí serializovat do **max. 8192 bajtů**; výsledné vykreslené tělo do **max. 1 MiB**.
+- Celá definice `callback` musí serializovat do **max. 8192 bajtů**; výsledné vykreslené tělo do **max. 1 MiB**. Větší tělo se neodešle a doručení se neopakuje.
 - U metody `GET` se vykreslená hodnota vloží do query řetězce — bez těla, bez hlavičky `Content-Type` a bez podpisu; `batch_size` je 1.
 - Systémové hlavičky `User-Agent` a `X-Request-Id` (vždy) a `X-Request-Signature` (je‑li nastavené tajemství, mimo `GET`) se přidávají automaticky. `X-Request-Id` má vždy přednost před vlastní hlavičkou stejného jména.
 
@@ -213,7 +442,7 @@ Metoda `GET` — vykreslená hodnota se připojí jako query řetězec:
   </Card>
 
   <Card title="message_id a request_id" icon="fingerprint" href="/concepts/message-ids">
-    Jak se skládají identifikátory, které webhooky a X-Request-Id používají.
+    Jak se skládají identifikátory `message_id` a `request_id`, které webhooky nesou.
   </Card>
 
   <Card title="Příjem požadavku" icon="inbox" href="/concepts/request-acceptance">

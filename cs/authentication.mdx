@@ -128,7 +128,7 @@ curl -X POST https://rest-api.smsmngr.com/v1/apikey/update \
 SmsManager podepisuje webhooky tajemstvím vašeho API klíče a podpis posílá v hlavičce `X-Request-Signature`. Tajemství vždy generuje SmsManager. Vlastní hodnotu nastavit nelze.
 
 - Tajemství vznikne samo, když přes `POST /apikey/update` uložíte `default_callback_url`. Uložíte-li později jinou URL, vygeneruje se nové.
-- `"default_callback_secret": null` vygeneruje nové tajemství. Původní přestane platit.
+- `"default_callback_secret": null` vygeneruje nové tajemství. Doručenky ke zprávám odeslaným před změnou přijdou ještě podepsané původním tajemstvím.
 - `"default_callback_secret": ""` podepisování vypne.
 
 Každý klíč má vlastní tajemství. Podřízený klíč ho od nadřazeného nedědí. Aktuální tajemství vrací `GET /apikey/me` v poli `callback_secret`. Jak se podpis počítá a jak ho ověřit, popisuje koncept [Doručování webhooků](/concepts/webhook-delivery).
