@@ -1,8 +1,8 @@
-Při odesílání zprávy přes SmsManager můžete definovat **flow** — seřazený seznam kanálů, které se pro každého příjemce zkusí. Pokud první kanál není schopen zprávu doručit (například příjemce nemá nainstalovaný Viber), SmsManager automaticky vyzkouší další kanál v seznamu. To vám umožňuje maximalizovat míru doručení přes SMS, Viber a WhatsApp bez nutnosti psát vlastní logiku pro opakování.
+Při odesílání zprávy přes SmsManager můžete definovat **flow** — seřazený seznam kanálů, které se pro každého příjemce zkusí. Pokud první kanál není schopen zprávu doručit (například příjemce nemá nainstalovaný Viber), SmsManager automaticky vyzkouší další kanál v seznamu. To vám umožňuje maximalizovat míru doručení přes SMS, Viber, WhatsApp, RCS, push notifikace a Facebook Messenger bez nutnosti psát vlastní logiku pro opakování.
 
 ## Co je flow zpráv?
 
-Vlastnost `flow` je pole objektů kanálů. Každý objekt obsahuje přesně jeden klíč — `sms`, `viber`, `whatsapp_text`, `whatsapp_template` nebo `rcs` — spolu s konfigurací toho kanálu. SmsManager prochází pole od prvního k poslednímu: vyzkouší první kanál, a pokud selže nebo je nedostupný pro daného příjemce, přejde na druhý a tak dále.
+Vlastnost `flow` je pole objektů kanálů. Každý objekt obsahuje přesně jeden klíč — `sms`, `viber`, `whatsapp_text`, `whatsapp_template`, `rcs`, `push` nebo `fbm` — spolu s konfigurací toho kanálu. SmsManager prochází pole od prvního k poslednímu: vyzkouší první kanál, a pokud selže nebo je nedostupný pro daného příjemce, přejde na druhý a tak dále.
 
 ```json
 "flow": [
@@ -121,6 +121,39 @@ Pro proaktivní oslovování, kdy vám příjemce jako první nenapsal, použijt
 }
 ```
 
+### Push notifikace s SMS zálohou
+
+Kroky `push` a `fbm` neadresují příjemce telefonním číslem, ale push tokenem (`push_fcm`, `push_apns`, `push_web`) nebo PSID uživatele Messengeru (`fbm_psid`). Objekt příjemce v `to` je společný pro všechny kroky flow a každý kanál si z něj vezme svůj identifikátor. Pokud flow přechází na jiný kanál, ponechte v objektu všechny identifikátory příjemce.
+
+```json
+{
+  "body": "Vaše objednávka #1042 byla odeslána.",
+  "to": [
+    {
+      "phone_number": "420777123456",
+      "push_fcm": "fMEP0vJqS0yGq7bH4mZxQ1:APA91bE7cRk2..."
+    }
+  ],
+  "flow": [
+    {
+      "push": {
+        "sender": "com.example.app",
+        "title": "Stav objednávky",
+        "ttl": 5,
+        "ttl_condition": "delivered"
+      }
+    },
+    {
+      "sms": {
+        "sender": "MujObchod"
+      }
+    }
+  ]
+}
+```
+
+Notifikace jde na push token příjemce. Pokud aplikace do 5 minut nenahlásí stav `delivered`, odešle se SMS na `phone_number` ze stejného objektu. Stejně funguje krok `fbm` s `fbm_psid`. Podrobnosti najdete v průvodcích [Odesílání push notifikací](/guides/send-push) a [Facebook Messenger a Instagram](/guides/send-messenger).
+
 ## Podmínky selhání flow
 
 SmsManager přeskočí kanál a zkusí další, když nastane některá z následujících podmínek:
@@ -139,6 +172,17 @@ SmsManager přeskočí kanál a zkusí další, když nastane některá z násle
 
 - Příjemce vám nikdy neposlal zprávu ani neodpověděl na jednu z vašich šablonových zpráv. WhatsApp textové zprávy jsou povoleny pouze v rámci 24hodinového zákaznického okna, které se otevře poté, co příjemce zahájí kontakt.
 
+**Push notifikace**
+
+- Notifikaci nešlo předat FCM, APNs ani push službě prohlížeče. Krok se považuje za odeslaný, pokud notifikaci přijme alespoň jedno zařízení příjemce.
+- Příjemce nemá token pro push službu zvolenou v poli `platform`.
+- `ttl` vyprší dříve, než notifikace dosáhne stavu z `ttl_condition`. Výchozí podmínka je `sent`. Stavy `delivered` a `seen` zná SmsManager jen tehdy, když je vaše aplikace nahlásí přes `POST /push/status` (`read` se počítá jako `seen`). Stav `clicked` splňuje každou podmínku.
+
+**Facebook Messenger**
+
+- Zprávu nešlo odeslat — například proto, že od poslední zprávy uživatele uplynulo více než 24 hodin a krok nemá `tag`.
+- `ttl` vyprší dříve, než zpráva dosáhne stavu z `ttl_condition`. Výchozí podmínka je `sent`. Messenger hlásí stavy `sent` a `delivered`. Potvrzení o přečtení se zatím nehlásí, takže podmínka `seen` zůstane nesplněná, i když si uživatel zprávu přečte.
+
 **SMS**
 
 - Protože SMS je nejuniverzálnějším dostupným kanálem, jen zřídka selže na úrovni kanálu. Selhání SMS označuje hlubší problém (neplatné číslo, nedostatečný kredit apod.), nikoli problém dostupnosti kanálu.
@@ -153,16 +197,16 @@ Co přesně znamená „doručeno" se ale liší kanál od kanálu — u SMS je 
 
 | Kanál předchozího kroku | Výchozí `ttl_condition` |
 | --- | --- |
-| `sms` | `sent` |
-| `whatsapp_template`, `whatsapp_text`, `viber` | `delivered` |
+| `sms`, `push`, `fbm` | `sent` |
+| `whatsapp_template`, `whatsapp_text`, `viber`, `rcs` | `delivered` |
 
 Hodnota `ttl_condition` určuje, které stavy se považují za „splněno" (a tedy se další kanál **neodešle**):
 
 | `ttl_condition` | Splněno stavy |
 | --- | --- |
-| `sent` | `sent`, `delivered`, `seen` |
-| `delivered` | `delivered`, `seen` |
-| `seen` | `seen` |
+| `sent` | `sent`, `delivered`, `seen`, `clicked` |
+| `delivered` | `delivered`, `seen`, `clicked` |
+| `seen` | `seen`, `clicked` |
 
 ```json WhatsApp šablona s SMS zálohou po 30 s
 "flow": [
@@ -216,7 +260,7 @@ V tomto příkladu Viber krok použije tělo s emoji, zatímco SMS záloha využ
 
 Stejně funguje `sender`: hodnota v kroku má přednost před `sender` v kořeni požadavku. Pokud `sender` neuvedete ani na jedné úrovni, použije se výchozí odesílatel vašeho účtu (`default_sender`). Kořenový `sender` se v kroku ignoruje, pokud ho pro kanál daného kroku nemáte zaregistrovaný. Místo konkrétního odesílatele můžete použít i alias odesílatele. Podrobnosti najdete v konceptu [Odesílatelé](/concepts/senders).
 
-Pole, která krok vyžaduje (`body`, `sender`), tak můžete uvést jen v kořeni požadavku. Hodnota v kroku má vždy přednost.
+Pole, která krok vyžaduje (`body`, `sender`), tak můžete uvést jen v kořeni požadavku. Hodnota v kroku má vždy přednost. Výjimkou je krok `push`: jeho `sender` (aplikaci) uveďte vždy přímo v kroku. Kořenový `sender` ani `default_sender` se pro `push` nepoužije.
 
 ```json Kořenový sender s přepsáním v kroku
 {

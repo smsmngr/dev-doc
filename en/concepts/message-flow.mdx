@@ -4,11 +4,11 @@ sidebarTitle: "Message Flow"
 description: "Learn how SmsManager's flow array enables multi-channel fallback delivery — try Viber first, then fall back to SMS or WhatsApp automatically."
 ---
 
-When you send a message through SmsManager, you can define a **flow** — an ordered list of channels to try for each recipient. If the first channel can't deliver the message (for example, the recipient doesn't have Viber installed), SmsManager automatically attempts the next channel in the list. This lets you maximize delivery rates across SMS, Viber, and WhatsApp without writing any retry logic yourself.
+When you send a message through SmsManager, you can define a **flow** — an ordered list of channels to try for each recipient. If the first channel can't deliver the message (for example, the recipient doesn't have Viber installed), SmsManager automatically attempts the next channel in the list. This lets you maximize delivery rates across SMS, Viber, WhatsApp, RCS, push notifications, and Facebook Messenger without writing any retry logic yourself.
 
 ## What is a message flow?
 
-The `flow` property is an array of channel objects. Each object contains exactly one key — `sms`, `viber`, `whatsapp_text`, `whatsapp_template`, or `rcs` — along with that channel's configuration. SmsManager works through the array from first to last: it tries the first channel, and if that channel fails or is unavailable for a given recipient, it moves on to the second, and so on.
+The `flow` property is an array of channel objects. Each object contains exactly one key — `sms`, `viber`, `whatsapp_text`, `whatsapp_template`, `rcs`, `push`, or `fbm` — along with that channel's configuration. SmsManager works through the array from first to last: it tries the first channel, and if that channel fails or is unavailable for a given recipient, it moves on to the second, and so on.
 
 ```json
 "flow": [
@@ -127,6 +127,39 @@ For proactive outreach where the recipient hasn't messaged you first, use a pre-
 }
 ```
 
+### Push notification with SMS fallback
+
+The `push` and `fbm` steps address the recipient by a push token (`push_fcm`, `push_apns`, `push_web`) or by the Messenger user's PSID (`fbm_psid`), not by a phone number. The recipient object in `to` is shared by all flow steps, and each channel takes its own identifier from it. If the flow falls back to another channel, keep all of the recipient's identifiers in the object.
+
+```json
+{
+  "body": "Your order #1042 has shipped.",
+  "to": [
+    {
+      "phone_number": "420777123456",
+      "push_fcm": "fMEP0vJqS0yGq7bH4mZxQ1:APA91bE7cRk2..."
+    }
+  ],
+  "flow": [
+    {
+      "push": {
+        "sender": "com.example.app",
+        "title": "Order update",
+        "ttl": 5,
+        "ttl_condition": "delivered"
+      }
+    },
+    {
+      "sms": {
+        "sender": "MyShop"
+      }
+    }
+  ]
+}
+```
+
+The notification goes to the recipient's push token. If the app does not report the `delivered` status within 5 minutes, an SMS is sent to the `phone_number` from the same object. An `fbm` step with `fbm_psid` works the same way. For details, see the [Sending push notifications](/guides/send-push) and [Facebook Messenger and Instagram](/guides/send-messenger) guides.
+
 ## Flow failure conditions
 
 SmsManager skips a channel and tries the next one when any of the following conditions occur:
@@ -144,6 +177,17 @@ SmsManager skips a channel and tries the next one when any of the following cond
 **WhatsApp text**
 
 - The recipient has never sent you a message or replied to one of your template messages. WhatsApp text messages are only allowed within the 24-hour customer service window that opens after the recipient initiates contact.
+
+**Push notifications**
+
+- The notification could not be handed over to FCM, APNs, or the browser's push service. The step counts as sent if at least one of the recipient's devices accepts the notification.
+- The recipient has no token for the push service selected in the `platform` field.
+- The `ttl` expires before the notification reaches the status in `ttl_condition`. The default condition is `sent`. SmsManager knows the `delivered` and `seen` statuses only when your app reports them with `POST /push/status` (`read` counts as `seen`). The `clicked` status satisfies every condition.
+
+**Facebook Messenger**
+
+- The message could not be sent — for example, because more than 24 hours have passed since the user's last message and the step has no `tag`.
+- The `ttl` expires before the message reaches the status in `ttl_condition`. The default condition is `sent`. Messenger reports the `sent` and `delivered` statuses. Read receipts are not reported yet, so the `seen` condition stays unmet even when the user reads the message.
 
 **SMS**
 
@@ -177,7 +221,7 @@ In this example, the Viber step sends the emoji-rich body, while the SMS fallbac
 
 `sender` works the same way: the value in the step takes priority over the `sender` at the root of the request. If you don't set `sender` at either level, your account's default sender (`default_sender`) is used. A root-level `sender` is ignored in a step whose channel you don't have it registered for. Instead of a specific sender, you can also use a sender alias. For details, see [Senders](/concepts/senders).
 
-This means you can set fields that a step requires (`body`, `sender`) at the root of the request only. The value in the step always wins.
+This means you can set fields that a step requires (`body`, `sender`) at the root of the request only. The value in the step always wins. The `push` step is an exception: always set its `sender` (the app) directly in the step. Neither the root `sender` nor `default_sender` is used for `push`.
 
 ```json Root sender with a step override
 {

@@ -1,7 +1,7 @@
 ---
 title: "Kredit a účtování"
 sidebarTitle: "Kredit a účtování"
-description: "Kdy SmsManager odečítá kredit. Kredit se strhává až při odeslání zprávy — nikoli při naplánování ani před odesláním v administraci — a co se stane, když kredit nestačí (chyba 307). Jak zjistit stav kreditu, cenové hladiny a pohyby kreditu a jak převést kredit mezi klíči."
+description: "Kdy SmsManager odečítá kredit. Kredit se strhává až při odeslání zprávy — nikoli při naplánování ani před odesláním v administraci — a co se stane, když kredit nestačí (chyba 307). Jak zjistit stav kreditu, cenové úrovně a pohyby kreditu a jak převést kredit mezi klíči."
 ---
 
 Kredit se v SmsManageru odečítá **až v okamžiku odeslání** konkrétní zprávy. Neodečítá se při naplánování zprávy k odeslání ani ve chvíli, kdy zprávu připravíte v administraci. Tento princip je důležitý pro správné pochopení toho, kdy se stav vašeho účtu skutečně změní a proč lze odeslání naplánovat i bez dostatečného kreditu.
@@ -79,7 +79,7 @@ Volitelným polem `platform` omezíte odpověď na jeden kanál, například `"p
 
 ---
 
-## Stav kreditu a cenové hladiny
+## Stav kreditu a cenové úrovně
 
 Aktuální stav kreditu vrací `GET /credit`. Zůstatek najdete v polích `credit_czk` a `credit_eur` jako číselné řetězce. Kredit se vede bez DPH. Pole `currency` udává měnu účtu.
 
@@ -88,7 +88,7 @@ Pole `vat` je číslo `1` nebo `0`:
 - **`1`** — plátce DPH v Česku. Platby kartou i převodem obsahují 21 % DPH a kredit se připisuje bez ní.
 - **`0`** — firma z EU s platným DIČ (přenesení daňové povinnosti). Platby jsou bez české DPH.
 
-S parametrem `detail=pricelevels` přidá odpověď objekt `pricing`. Uvidíte v něm cenové hladiny, počty zpráv odeslaných tento měsíc a své individuální ceny.
+S parametrem `detail=pricelevels` přidá odpověď objekt `pricing`. Uvidíte v něm cenové úrovně, počty částí zpráv odeslaných tento měsíc a své individuální ceny.
 
 ```bash Požadavek
 curl "https://rest-api.smsmngr.com/v1/credit?detail=pricelevels" \
@@ -117,12 +117,12 @@ curl "https://rest-api.smsmngr.com/v1/credit?detail=pricelevels" \
 }
 ```
 
-- `levels` obsahuje cenové hladiny podle cenové skupiny, například `sms`. Klíč je horní hranice počtu částí zpráv odeslaných za měsíc. Hodnota je sleva za jednu část v CZK. V EUR se sleva dělí 25.
-- `usage` obsahuje počet částí zpráv odeslaných tento měsíc podle kanálu a destinace (`<platform>_<mcc>`). `month_count` jsou části odeslané do včerejška, `today_count` části odeslané dnes a `count` jejich součet. Dny se počítají v UTC. `level` je index dosažené hladiny, kde `0` je první hladina.
-- `fixed_prices` obsahuje vaše individuální pevné ceny v měně účtu. Pevná cena nahrazuje ceníkovou cenu i slevu z hladiny.
+- `levels` obsahuje cenové úrovně podle cenové skupiny, například `sms`. Klíč je horní hranice počtu částí zpráv odeslaných za měsíc. Hodnota je sleva za jednu část v CZK. V EUR se sleva dělí 25. Úroveň pokrývá počty nad předchozí hranicí až po svou hranici včetně.
+- `usage` obsahuje počet částí zpráv odeslaných tento měsíc podle kanálu a destinace (`<platform>_<mcc>`). `month_count` jsou části odeslané do včerejška, `today_count` části odeslané dnes a `count` jejich součet. Dny se počítají v UTC. `level` je index dosažené úrovně, kde `0` je první úroveň.
+- `fixed_prices` obsahuje vaše individuální pevné ceny v měně účtu. Pevná cena nahrazuje ceníkovou cenu i slevu z cenové úrovně.
 - `counted_at` udává, kdy byly počty načteny (UTC).
 
-V příkladu jste v Česku (`sms_230`) odeslali 5 600 částí. To odpovídá hladině do 10 000 částí se slevou 0,02 Kč za část. Jak se cenové hladiny přepočítávají, popisuje koncept [Účtování zpráv podle kanálu](/concepts/message-billing#cena-podle-objemu).
+V příkladu jste v Česku (`sms_230`) odeslali 5 600 částí. To odpovídá úrovni do 10 000 částí se slevou 0,02 Kč za část. Jak se cenové úrovně přepočítávají, popisuje koncept [Účtování zpráv podle kanálu](/concepts/message-billing#cena-podle-objemu).
 
 ---
 
@@ -184,10 +184,10 @@ Pole `type` určuje druh pohybu:
 | `usage` | Cena zpráv, které jeden API klíč odeslal za jeden den. `count_sent` je počet zpráv a `msg_sent` počet jejich částí. |
 | `topup` | Platba připsaná do peněženky. `source` udává platební kanál, například `fio` pro bankovní převod. |
 | `credit_note` | Dobropis. Má zápornou `amount`. |
-| `bonus` | Kredit vrácený zpětnou objemovou slevou. |
+| `bonus` | Kredit vrácený zpětnou objemovou slevou po dosažení vyšší cenové úrovně. |
 | `service_activation` | Úvodní poplatek placené služby objednané přes `POST /credit/order`. |
 | `service_renewal` | Pravidelná platba placené služby. |
-| `transfer_in`, `transfer_out` | Převod kreditu mezi nadřazeným a podřízeným klíčem. |
+| `transfer_in`, `transfer_out` | Převod kreditu mezi nadřazeným a podřízeným klíčem, viz [Převod kreditu mezi klíči](#převod-kreditu-mezi-klíči). |
 
 Při práci s pohyby počítejte s těmito pravidly:
 
@@ -255,8 +255,10 @@ Chybová odpověď obsahuje vedle `message` také strojově čitelné pole `code
 | `400` | `CURRENCY_MISMATCH` | Klíče mají různé měny. |
 | `402` | `INSUFFICIENT_CREDIT` | Na straně, ze které převádíte, není dost kreditu. |
 | `403` | `NOT_TOP_LEVEL`, `NOT_CHILD` | Převod nezadává nadřazený klíč, nebo cílový klíč volajícímu nepatří. |
+| `403` | `POSTPAID`, `SANDBOX` | Účet je postpaid nebo v sandboxu. |
 | `409` | `SHARED_CREDIT` | Cílový klíč sdílí kredit nadřazeného klíče. |
 | `409` | `DUPLICATE` | Převod se stejným `id` už proběhl. |
+| `409` | `TARGET_CHANGED` | Klíč se během převodu změnil. Zkuste to znovu. |
 
 Historii převodů vrací `GET /credit/transfers`, od nejnovějšího. Nadřazený klíč musí v parametru `apikey` uvést podřízený klíč, jehož převody chce vypsat. Podřízený klíč vidí své vlastní převody a parametr `apikey` může vynechat. Pokud odpověď obsahuje `next`, předejte ho jako `before` a získáte další stránku. Převody najdete také v `GET /credit/movements` jako `transfer_in` a `transfer_out`.
 
@@ -287,7 +289,7 @@ Pokud v okamžiku odeslání není na účtu dostatek kreditu, zpráva je **odm�
 - **Zpracujte stav `rejected` s kódem 307.** Naslouchejte na callback URL a v poli `result_info` rozlišujte `[307] Insufficient credit` od ostatních příčin zamítnutí. Zamítnuté zprávy po dobití kreditu v případě potřeby odešlete znovu.
 
 <Tip>
-  Aktuální stav kreditu i automatická upozornění na jeho vyčerpání lze sledovat přes REST API v sekci [Kredit](/api-reference/rest/overview). AI asistent připojený přes [MCP server](/ai/mcp-server) zjistí zůstatek nástrojem `get_credit` a připraví podklady pro dobití převodem (`get_topup_details`).
+  Aktuální stav kreditu, pohyby kreditu i automatická upozornění na jeho vyčerpání lze sledovat přes REST API v sekci [Kredit](/api-reference/rest/overview). AI asistent připojený přes [MCP server](/ai/mcp-server) zjistí zůstatek nástrojem `get_credit` a připraví podklady pro dobití převodem (`get_topup_details`).
 </Tip>
 
 ---
