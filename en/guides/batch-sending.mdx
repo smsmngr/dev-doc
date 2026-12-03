@@ -328,6 +328,8 @@ curl -X POST https://rest-api.smsmngr.com/v1/messaging/cancel \
   -d '{"bulk_id": "campaign-2026-09-21"}'
 ```
 
+If there is nothing left to cancel, the endpoint returns HTTP `404` with the code `already_cancelled_or_sent`. The upload was either cancelled earlier, or it has already run and the messages were sent. The response is final, so do not retry the request.
+
 <Note>
   A `datetime` inside an individual line of the file applies to that message and takes effect when the message is processed. Processing of the file itself is controlled only by the `datetime` in the URL request.
 </Note>
@@ -339,6 +341,7 @@ curl -X POST https://rest-api.smsmngr.com/v1/messaging/cancel \
 | `400` | `Missing 'bulk_id' or 'filetype' or 'datetime' in request data` | A required field is missing or `datetime` has an invalid format. |
 | `400` | `Unsupported filetype` | `filetype` is neither `jsonl` nor `gz`. |
 | `500` | `Failed to generate upload URL` | The URL could not be generated — retry the request. |
+| `404` | `Already cancelled or sent` | `POST /messaging/cancel` only: the upload was already cancelled, or it has already run. The response carries `code: already_cancelled_or_sent`. |
 
 Errors during the `PUT` itself (for example an expired URL or a mismatched `Content-Type`) are returned directly by the storage as an HTTP error without an SmsManager-formatted body. In that case request a new URL and repeat the upload.
 

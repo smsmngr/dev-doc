@@ -1,7 +1,7 @@
 ---
 title: "Credit and billing"
 sidebarTitle: "Credit and billing"
-description: "When SmsManager deducts credit. Credit is charged only when a message is sent — not when it is scheduled or prepared in the admin — and what happens when credit runs out (error 307)."
+description: "When SmsManager deducts credit. Credit is charged only when a message is sent — not when it is scheduled or prepared in the admin — and what happens when credit runs out (error 307). How to read your credit balance, price tiers, and credit movements, and how to transfer credit between keys."
 ---
 
 SmsManager deducts credit **only at the moment a message is sent**. It is not charged when you schedule a message for later, nor when you prepare a message in the admin interface. Understanding this is important for knowing when your account balance actually changes, and why a send can be scheduled even without sufficient credit.
@@ -79,6 +79,191 @@ Use the optional `platform` field to limit the response to one channel, for exam
 
 ---
 
+## Credit balance and price tiers
+
+`GET /credit` returns your current credit balance. You find the balance in the `credit_czk` and `credit_eur` fields as numeric strings. Credit is kept without VAT. The `currency` field gives the account currency.
+
+The `vat` field is the number `1` or `0`:
+
+- **`1`** — a Czech VAT payer. Card and bank payments include 21 % VAT, and credit is added without it.
+- **`0`** — an EU company with a valid VAT number (reverse charge). Payments carry no Czech VAT.
+
+With the `detail=pricelevels` parameter, the response adds a `pricing` object. It shows the price tiers, the number of message parts sent this month, and your custom prices.
+
+```bash Request
+curl "https://rest-api.smsmngr.com/v1/credit?detail=pricelevels" \
+  -H "x-api-key: YOUR_API_KEY"
+```
+
+```json Response (excerpt)
+{
+  "success": true,
+  "credit": {
+    "credit_czk": "150.5",
+    "credit_eur": "0",
+    "vat": 1,
+    "currency": "czk",
+    "pricing": {
+      "levels": {
+        "sms": { "2000": 0, "5000": 0.01, "10000": 0.02, "10000000": 0.09 }
+      },
+      "usage": {
+        "sms_230": { "month_count": 5480, "today_count": 120, "count": 5600, "level": 2 }
+      },
+      "fixed_prices": {},
+      "counted_at": "2026-11-17T10:00:00.000Z"
+    }
+  }
+}
+```
+
+- `levels` contains the price tiers per price group, for example `sms`. The key is the upper bound of message parts sent in a month. The value is the discount per part in CZK. In EUR, the discount is divided by 25. A tier covers counts above the previous bound up to and including its own.
+- `usage` contains the number of message parts sent this month per channel and destination (`<platform>_<mcc>`). `month_count` is the parts sent up to and including yesterday, `today_count` the parts sent today, and `count` their sum. Days are counted in UTC. `level` is the index of the tier you have reached, where `0` is the first tier.
+- `fixed_prices` contains your custom fixed prices in the account currency. A fixed price replaces both the list price and the tier discount.
+- `counted_at` says when the counts were read (UTC).
+
+In the example, you have sent 5,600 parts to Czechia (`sms_230`). That matches the tier of up to 10,000 parts with a discount of CZK 0.02 per part. For how price tiers are recalculated, see the [Message billing by channel](/concepts/message-billing#volume-pricing) concept.
+
+---
+
+## Credit movements
+
+`GET /credit/movements` returns what changed the credit of your wallet in a date range. Movements are sorted newest first. The `amount` field is positive when credit was added and negative when it was deducted.
+
+```bash Request
+curl "https://rest-api.smsmngr.com/v1/credit/movements?from=2026-10-01&to=2026-10-31" \
+  -H "x-api-key: YOUR_API_KEY"
+```
+
+```json Response (excerpt)
+{
+  "success": true,
+  "from": "2026-10-01",
+  "to": "2026-10-31",
+  "currency": "czk",
+  "shared_wallet": false,
+  "totals": { "credited": 1012.5, "debited": -971.45 },
+  "movements": [
+    {
+      "type": "usage",
+      "date": "2026-10-21",
+      "amount": -123.45,
+      "currency": "czk",
+      "apikey": "YOUR_API_KEY",
+      "count_sent": 140,
+      "msg_sent": 152
+    },
+    {
+      "type": "topup",
+      "date": "2026-10-20",
+      "created": "2026-10-20T08:11:12.000Z",
+      "amount": 1000,
+      "currency": "czk",
+      "source": "fio",
+      "label": null
+    },
+    {
+      "type": "service_renewal",
+      "date": "2026-10-15",
+      "created": "2026-10-15T05:00:12.000Z",
+      "amount": -500,
+      "currency": "czk",
+      "service_id": "sender_sms_420_alnum",
+      "subject": "Mojefirma",
+      "period": "monthly",
+      "result": "success"
+    }
+  ]
+}
+```
+
+The `type` field gives the kind of movement:
+
+| `type` | Meaning |
+| --- | --- |
+| `usage` | The price of the messages one API key sent in one day. `count_sent` is the number of messages and `msg_sent` the number of their parts. |
+| `topup` | A payment added to the wallet. `source` gives the payment channel, for example `fio` for a bank transfer. |
+| `credit_note` | A credit note. It has a negative `amount`. |
+| `bonus` | Credit returned by the retroactive volume discount after you reach a higher price tier. |
+| `service_activation` | The initial fee of a paid service ordered with `POST /credit/order`. |
+| `service_renewal` | The recurring charge of a paid service. |
+| `transfer_in`, `transfer_out` | A credit transfer between a parent key and a child key, see [Credit transfer between keys](#credit-transfer-between-keys). |
+
+Keep these rules in mind when you work with movements:
+
+- **Date range.** The `from` and `to` parameters are days in the `YYYY-MM-DD` format in UTC, both inclusive. The range can span at most 92 days. Without the parameters, the endpoint returns the last 30 days.
+- **Service dates.** Service activations and renewals are dated by their Czech calendar day.
+- **Service payments.** Only an activation or renewal with `result: success` deducts credit. The other results have `amount: 0`: `invoiced` for postpaid accounts, which pay the fee by invoice, `failed` when the credit didn't cover the renewal, and `cancelled` when the service ended.
+- **Child keys.** A parent key also sees the `usage` rows of the child keys that draw its credit. The `apikey` field tells them apart. Use the `app_apikey` parameter to narrow the message spend to one key.
+- **Shared wallet.** A child key that draws the parent account's credit has `shared_wallet: true` and sees only its own movements. Payments and bonuses are added to the parent account.
+- **Totals.** `totals.credited` is the sum of the positive amounts and `totals.debited` the sum of the negative ones.
+
+---
+
+## Credit transfer between keys
+
+A top-level (parent) key can transfer credit between itself and a child key with its own credit. That is a key created with `POST /apikey/add` without `shared`. The parent key always makes the transfer, with `POST /credit/transfer`. The `direction` field sets the direction:
+
+- **`add`** — deducts credit from the parent key and adds it to the child key,
+- **`withdraw`** — deducts credit from the child key and returns it to the parent key.
+
+```bash Transfer credit to a child key
+curl -X POST https://rest-api.smsmngr.com/v1/credit/transfer \
+  -H "x-api-key: YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "apikey": "cD4xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx40",
+    "amount": 500,
+    "direction": "add",
+    "id": "eshop-2026-11-14"
+  }'
+```
+
+```json Response
+{
+  "success": true,
+  "transfer": {
+    "id": "eshop-2026-11-14",
+    "direction": "add",
+    "amount": 500,
+    "currency": "czk",
+    "created": "2026-11-14T10:15:30.000Z"
+  },
+  "credit": {
+    "parent": "1500.25",
+    "apikey": "500"
+  }
+}
+```
+
+- **The amount** is in the account currency and without VAT, like the credit balance. It must be positive, have at most 2 decimal places, and not exceed 1,000,000.
+- **The currency** of both keys must be the same.
+- **Both wallets** change in a single transaction. Credit is therefore never created or lost.
+- **No invoice** is issued for a transfer. The credit was already invoiced to the parent key when it was topped up.
+- **The `id` field** is an optional idempotency key. A repeated request with the same `id` returns `409` with `duplicate: true` and doesn't transfer the credit again.
+- **The `credit` object** in the response contains the credit balance of both keys after the transfer. If a balance couldn't be read, it is `null`. The transfer still went through.
+
+<Warning>
+  Transfers aren't available for shared child keys (`shared: true`), because they draw the parent key's credit directly. They also aren't available for postpaid accounts or for accounts in the sandbox.
+</Warning>
+
+Besides `message`, an error response also contains a machine-readable `code` field:
+
+| Status | `code` | When it occurs |
+| --- | --- | --- |
+| `400` | `INVALID_REQUEST` | A required field is missing, or `amount` has an invalid value. |
+| `400` | `CURRENCY_MISMATCH` | The keys have different currencies. |
+| `402` | `INSUFFICIENT_CREDIT` | The side you transfer from doesn't have enough credit. |
+| `403` | `NOT_TOP_LEVEL`, `NOT_CHILD` | The transfer isn't made by a parent key, or the target key doesn't belong to the caller. |
+| `403` | `POSTPAID`, `SANDBOX` | The account is postpaid or in the sandbox. |
+| `409` | `SHARED_CREDIT` | The target key shares the parent key's credit. |
+| `409` | `DUPLICATE` | A transfer with the same `id` has already been made. |
+| `409` | `TARGET_CHANGED` | The key changed during the transfer. Try again. |
+
+`GET /credit/transfers` returns the transfer history, newest first. A parent key must name the child key whose transfers it wants to list in the `apikey` parameter. A child key sees its own transfers and can omit the `apikey` parameter. If the response contains `next`, pass it as `before` to get the next page. You also find transfers in `GET /credit/movements` as `transfer_in` and `transfer_out`.
+
+---
+
 ## Insufficient credit — error 307
 
 If there isn't enough credit on the account at send time, the message is **rejected with error `[307] Insufficient credit`**. The message ends in the `rejected` state, and you receive the information at your callback URL:
@@ -104,7 +289,7 @@ If there isn't enough credit on the account at send time, the message is **rejec
 - **Handle the `rejected` state with code 307.** Listen on your callback URL and distinguish `[307] Insufficient credit` from other rejection causes in the `result_info` field. Resend rejected messages after topping up if needed.
 
 <Tip>
-  You can monitor your current balance and set up low-credit notifications via the REST API [Credit](/api-reference/rest/overview) section. An AI assistant connected through the [MCP server](/ai/mcp-server) can read the balance with the `get_credit` tool and prepare bank-transfer top-up details (`get_topup_details`).
+  You can monitor your current balance and credit movements and set up low-credit notifications via the REST API [Credit](/api-reference/rest/overview) section. An AI assistant connected through the [MCP server](/ai/mcp-server) can read the balance with the `get_credit` tool and prepare bank-transfer top-up details (`get_topup_details`).
 </Tip>
 
 ---

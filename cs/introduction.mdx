@@ -1,4 +1,4 @@
-SmsManager je cloudová messagingová platforma vytvořená pro vývojáře a firmy, které potřebují spolehlivou a programovatelnou komunikaci napříč několika kanály. S jediným API klíčem a přímočarým HTTP rozhraním můžete odesílat zprávy přes SMS, Viber, RCS a WhatsApp — jednotlivě nebo jako součást automatických záložních řetězců — bez nutnosti spravovat samostatné integrace s poskytovateli.
+SmsManager je cloudová messagingová platforma vytvořená pro vývojáře a firmy, které potřebují spolehlivou a programovatelnou komunikaci napříč několika kanály. S jediným API klíčem a přímočarým HTTP rozhraním můžete odesílat zprávy přes SMS, Viber, RCS, WhatsApp, push notifikace a Facebook Messenger — jednotlivě nebo jako součást automatických záložních řetězců — bez nutnosti spravovat samostatné integrace s poskytovateli.
 
 ## Co je SmsManager?
 
@@ -7,7 +7,7 @@ SmsManager poskytuje jednotné API pro multikanálový messaging. Místo integra
 Vybrané funkce, které oceníte:
 
 - **Jednotlivé i hromadné odesílání** — odešlete zprávu jednomu příjemci nebo až 10 příjemcům jedném požadavkem; použijte hromadný endpoint `/messages` k odeslání až 10 požadavků (100 příjemců) v jednom HTTP volání
-- **Multikanálové flow** — definujte prioritně řazený seznam kanálů (např. WhatsAoo → SMS) pomocí vlastnosti `flow`; SmsManager automaticky přejde na další kanál, pokud doručení předchozího selže
+- **Multikanálové flow** — definujte prioritně řazený seznam kanálů (např. WhatsApp → SMS) pomocí vlastnosti `flow`; SmsManager automaticky přejde na další kanál, pokud doručení předchozího selže
 - **Doručovací webhooky** — přijímejte HTTP zpětná volání v reálném čase, kdykoliv je zpráva doručena, selže nebo vygeneruje příchozí odpověď a to včetně vlastních parametrů z hodnoty `payload`
 - **Ověření telefonního čísla** — ověřujte telefonní čísla jednorázovými kódy (OTP) prostřednictvím vyhrazeného Verify API, které nabízí podrobné omezení pro počet ověřování nebo jednotlivé destinace
 - **Plánování** — odesílejte zprávy k budoucímu datu/času pomocí pole `datetime` s volitelnými omezeními doručovacího okna (např. jen v pracovní dny mezi 8-20 hod)
@@ -18,7 +18,7 @@ SmsManager nabízí čtyři API, každé vytvořené pro jinou část vaší int
 
 <CardGroup cols={2}>
   <Card title="JSON API v2" href="/api-reference/json-v2/overview">
-    Hlavní API pro odesílání zpráv. Podporuje SMS, Viber, RCS a WhatsApp (text i šablony). Základní URL: `https://api.smsmngr.com/v2`
+    Hlavní API pro odesílání zpráv. Podporuje SMS, Viber, RCS, WhatsApp (text i šablony), push notifikace a Facebook Messenger. Základní URL: `https://api.smsmngr.com/v2`
   </Card>
 
   <Card title="REST API" href="/api-reference/rest/overview">

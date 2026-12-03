@@ -1,7 +1,7 @@
 ---
 title: "Dobíjení kreditu"
 sidebarTitle: "Dobíjení kreditu"
-description: "Jak dobít kredit v SmsManageru bankovním převodem nebo platební kartou, jak nastavit automatické dobíjení a jak přejít na měsíční fakturaci (postpaid)."
+description: "Jak dobít kredit v SmsManageru bankovním převodem nebo platební kartou, jak nastavit, zkontrolovat a vypnout automatické dobíjení a jak přejít na měsíční fakturaci (postpaid)."
 ---
 
 Kredit můžete dobít **online bankovním převodem** nebo **platební kartou**. Pokud odesíláte větší objem zpráv, můžete dobíjení automatizovat nebo přejít na měsíční fakturaci.
@@ -57,7 +57,7 @@ Kredit můžete dobít také online platební kartou. U nových účtů může b
 
 ## Automatické dobíjení platební kartou
 
-Pokud nechcete kredit hlídat a dobíjet ručně, nastavte si automatické dobíjení. Kredit se dobije na 100 % původní částky, jakmile klesne pod 10 %.
+Pokud nechcete kredit hlídat a dobíjet ručně, nastavte si automatické dobíjení. Jakmile kredit klesne pod 10 % dobité částky, strhne se ze stejné karty znovu stejná částka.
 
 <Steps>
   <Step title="Dobijte kredit a zapněte automatické dobíjení">
@@ -71,11 +71,59 @@ Pokud nechcete kredit hlídat a dobíjet ručně, nastavte si automatické dobí
 
 Hranici 10 % nelze ručně změnit. Pokud chcete, aby se kredit dobíjel dříve, zvyšte částku dobití. Například při dobití 5 000 Kč proběhne další dobití vždy při poklesu pod 500 Kč.
 
+Karta se strhne nejvýše jednou denně. Dny se počítají v UTC.
+
+### Stav a vypnutí přes API
+
+`GET /credit/recurring` vrací nastavení automatického dobíjení vašeho účtu.
+
+```bash Požadavek
+curl https://rest-api.smsmngr.com/v1/credit/recurring \
+  -H "x-api-key: YOUR_API_KEY"
+```
+
+```json Odpověď
+{
+  "success": true,
+  "recurring": {
+    "status": "active",
+    "amount": 1000,
+    "currency": "czk",
+    "threshold": 100,
+    "created": "2026-11-01 10:00:00",
+    "last_topup": "2026-11-04"
+  }
+}
+```
+
+Pole `status` má jednu z těchto hodnot:
+
+- **`none`** — žádná karta není uložena a automatické dobíjení je vypnuté. Odpověď pak obsahuje jen `status`.
+- **`active`** — karta se strhne, když kredit klesne pod `threshold`.
+- **`failed`** — strhávání se zastavilo po opakovaně odmítnutých platbách. Pro obnovení zaplaťte kredit znovu kartou a zvolte automatické dobíjení.
+
+Pole `amount` je kredit přidaný každým dobitím, bez DPH. Pole `threshold` je výše kreditu bez DPH, pod kterou se karta strhne. Je to vždy 10 % z `amount`. Pole `last_topup` je datum posledního automatického stržení v UTC. Je prázdné, pokud zatím žádné neproběhlo.
+
+Automatické dobíjení vypnete přes `POST /credit/recurring` s polem `enable` nastaveným na `false`:
+
+```bash Vypnout automatické dobíjení
+curl -X POST https://rest-api.smsmngr.com/v1/credit/recurring \
+  -H "x-api-key: YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"enable": false}'
+```
+
+Vypnutím se uložená karta zapomene. Odpověď vrátí nastavení se `status: none`.
+
+<Note>
+  Přes API automatické dobíjení jen přečtete a vypnete. Zapnout ho lze pouze platbou kartou online podle postupu výše. Klíč se scope `api` nastavení měnit nemůže a dostane `403`. Sdílený podřízený klíč (`shared: true`) pracuje s automatickým dobíjením nadřazeného účtu.
+</Note>
+
 ---
 
 ## Měsíční fakturace (postpaid)
 
-Pokud odesíláte více zpráv nebo je pro vás dobíjení převodem či kartou nepraktické, můžete přejít na **postpaid** účet. Za odeslané zprávy pak platíte na základě měsíční faktury.
+Pokud odesíláte více zpráv nebo je pro vás dobíjení převodem či kartou nepraktické, můžete přejít na **postpaid** účet. Za odeslané zprávy pak platíte na základě měsíční faktury. Fakturou platíte i poplatky za placené služby objednané přes `POST /credit/order`. K jejich objednání proto nepotřebujete kredit. Postup popisuje průvodce [Objednání odesílatelů a čísel](/guides/order-services).
 
 <Steps>
   <Step title="Vyplňte žádost">

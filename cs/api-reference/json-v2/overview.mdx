@@ -1,10 +1,10 @@
 ---
 title: "JSON API v2 — Reference odesílání zpráv SmsManager"
 sidebarTitle: "Overview"
-description: "Přehled JSON API v2 pro odesílání SMS, Viber, WhatsApp a RCS zpráv. Základní URL, autentizace a souhrn endpointů."
+description: "Přehled JSON API v2 pro odesílání SMS, Viber, WhatsApp a RCS zpráv, zpráv přes Facebook Messenger a push notifikací. Základní URL, autentizace a souhrn endpointů."
 ---
 
-JSON API v2 je hlavní API SmsManageru pro odesílání zpráv přes SMS, Viber, WhatsApp a RCS. Každý požadavek je autentizován vaším API klíčem a většina endpointů přijímá JSON tělo, které vám umožňuje cílit až 10 příjemců, definovat multikanálové toky, plánovat doručení a přijímat doručovací callbacky. Pro novou práci doporučujeme JSON API v2; jednodušší [HTTP API](/api-reference/http-api/send) a [XML API](/api-reference/xml-api/send) zůstávají trvale podporované (hodí se pro služby, které umí jen GET/POST bez vlastní hlavičky).
+JSON API v2 je hlavní API SmsManageru pro odesílání zpráv přes SMS, Viber, WhatsApp, RCS a Facebook Messenger a pro odesílání push notifikací. Každý požadavek je autentizován vaším API klíčem a většina endpointů přijímá JSON tělo, které vám umožňuje cílit až 10 příjemců, definovat multikanálové toky, plánovat doručení a přijímat doručovací callbacky. Pro novou práci doporučujeme JSON API v2; jednodušší [HTTP API](/api-reference/http-api/send) a [XML API](/api-reference/xml-api/send) zůstávají trvale podporované (hodí se pro služby, které umí jen GET/POST bez vlastní hlavičky).
 
 ## Základní URL
 
@@ -16,13 +16,13 @@ Všechny endpointy v této referenci jsou relativní k této základní URL.
 
 ## Autentizace
 
-JSON API v2 používá autentizaci API klíčem. Pro všechny `POST` endpointy předejte klíč v hlavičce požadavku `x-api-key`:
+JSON API v2 používá autentizaci API klíčem. Pro `POST` endpointy, které odesílají zprávy, předejte klíč v hlavičce požadavku `x-api-key`:
 
 ```http
 x-api-key: YOUR_API_KEY
 ```
 
-Endpoint `GET /simple/message` je jedinou výjimkou — přijímá klíč jako query parametr `apikey`.
+Výjimky jsou dvě. Endpoint `GET /simple/message` přijímá klíč jako query parametr `apikey`. Endpoint `POST /push/status` se volá bez API klíče: stav jím hlásí vaše mobilní aplikace nebo service worker a tam API klíč nikdy nepatří.
 
 Svůj API klíč najdete v [nastavení účtu](https://app.smsmanager.com/app/developers/). Udržujte svůj klíč soukromý; kdokoli, kdo jej drží, může odesílat zprávy vaším jménem.
 
@@ -37,6 +37,7 @@ Pro širší vysvětlení autentizace napříč SmsManager API vizte [Průvodce 
 | `POST` | `/messages` | Odeslat dávku až 10 objektů zpráv (celkem až 100 příjemců) |
 | `GET` | `/simple/message` | Odeslat zprávu přes query parametry — nevyžaduje JSON tělo |
 | `POST` | `/simple/message` | Odeslat zprávu přes form-encoded tělo |
+| `POST` | `/push/status` | Nahlásit stav push notifikace z aplikace nebo service workeru — bez API klíče |
 
 ## Formát požadavku
 
@@ -49,8 +50,8 @@ Následující pole jsou sdílena mezi `POST /message` a `POST /messages`. Každ
 | Pole | Typ | Povinné | Popis |
 | --- | --- | --- | --- |
 | `body` | string (max 1000) | Ano\* | Text zprávy. Povinné, pokud každý kanál flow nedefinuje svůj vlastní `body`. |
-| `to` | array (1–10 položek) | Ano | Seznam objektů příjemců, každý obsahující řetězec `phone_number`. |
-| `flow` | array | Ne | Seřazený seznam objektů kanálů (`sms`, `viber`, `whatsapp_text`, `whatsapp_template`, `rcs`). SmsManager zkouší každý kanál v pořadí, dokud jeden neuspěje. Každý krok kanálu podporuje také `ttl` (time-to-live, v minutách) a `ttl_condition` (`sent`, `delivered` nebo `seen`), které určuje, kdy SmsManager přejde na další kanál, pokud tento stav není během TTL dosažen. |
+| `to` | array (1–10 položek) | Ano | Seznam objektů příjemců. Každý nese identifikátor pro kanály, které flow používá: `phone_number`, push tokeny `push_fcm`, `push_apns` a `push_web` pro kanál `push` nebo `fbm_psid` pro kanál `fbm`. |
+| `flow` | array | Ne | Seřazený seznam objektů kanálů (`sms`, `viber`, `whatsapp_text`, `whatsapp_template`, `rcs`, `push`, `fbm`). SmsManager zkouší každý kanál v pořadí, dokud jeden neuspěje. Každý krok kanálu podporuje také `ttl` (time-to-live, v minutách) a `ttl_condition` (`sent`, `delivered` nebo `seen`), které určuje, kdy SmsManager přejde na další kanál, pokud tento stav není během TTL dosažen. |
 | `sender` | string | Ne | Výchozí odesílatel pro všechny kroky flow; odesílatel definovaný v konkrétním kroku má přednost. |
 | `callback` | string \| object | Ne | Webhook URL pro příjem oznámení o stavu doručení této zprávy. Předejte prostý řetězec URL nebo objekt s rozšířenou konfigurací callbacku. |
 | `tag` | string | Ne | Štítek pro seskupování zpráv. Lze uvést více štítků oddělených čárkou, které jsou normalizovány na malá písmena. Speciální hodnoty: `promotional` (výchozí), `transactional`, `priority`. Zprávy s výchozím štítkem `promotional` jsou kontrolovány proti seznamu odhlášených příjemců. `messageTag` je zastaralý alias. |

@@ -1463,6 +1463,433 @@ paths:
               example:
                 message: Missing 'waba_id' in request data
 
+  /whatsapp/calling/settings:
+    post:
+      x-mint:
+        metadata:
+          sidebarTitle: "Nastavit volání"
+      tags:
+        - waba-calling
+      summary: "Nastavení volání"
+      description: "Zapne nebo vypne WhatsApp volání na vašem čísle a určí, kam Meta posílá SIP hovory. Částečná aktualizace — mění se jen odeslaná pole. Při `sip.status` `ENABLED` číslo používá jen SIP; řízení hovorů přes Graph API pro něj nefunguje."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - phone_number_id
+              properties:
+                phone_number_id:
+                  type: string
+                  description: "ID vašeho WhatsApp čísla (jak ho vrací `/whatsapp/registration` nebo `/whatsapp/phone_numbers/list`)."
+                status:
+                  type: string
+                  enum: [ENABLED, DISABLED]
+                  description: "Volání na čísle."
+                call_icon_visibility:
+                  type: string
+                  enum: [DEFAULT, DISABLE_ALL]
+                  description: "Tlačítko volání v WhatsApp chatu s vaší firmou."
+                call_hours:
+                  type: object
+                  description: "Provozní doba pro hovory (týdenní rozvrh, svátky, časové pásmo) ve formátu Mety."
+                callback_permission_status:
+                  type: string
+                  enum: [ENABLED, DISABLED]
+                  description: "Požádat uživatele o svolení k hovoru, když volá mimo provozní dobu nebo je hovor zmeškaný."
+                srtp_key_exchange_protocol:
+                  type: string
+                  enum: [DTLS, SDES]
+                  description: "Výměna SRTP klíčů pro média hovoru."
+                sip:
+                  type: object
+                  description: "Nastavení SIP signalizace."
+                  required:
+                    - status
+                  properties:
+                    status:
+                      type: string
+                      enum: [ENABLED, DISABLED]
+                      description: "SIP na čísle."
+                    servers:
+                      type: array
+                      maxItems: 10
+                      description: "Vaše SIP servery (veřejná DNS jména). Povinné, když je `sip.status` `ENABLED`."
+                      items:
+                        type: object
+                        required:
+                          - hostname
+                        properties:
+                          hostname:
+                            type: string
+                            description: "Veřejné DNS jméno vašeho SIP serveru (musí odpovídat TLS certifikátu)."
+                          port:
+                            type: integer
+                            minimum: 1
+                            maximum: 65535
+                            default: 5061
+                            description: "TLS port, výchozí `5061`."
+                          request_uri_user_params:
+                            type: object
+                            additionalProperties:
+                              type: string
+                            description: "Doplňkové parametry, které Meta přidá do SIP Request-URI."
+            examples:
+              enable_sip:
+                summary: "Zapnout volání s vaším SIP serverem"
+                value:
+                  phone_number_id: "546379815217330"
+                  status: ENABLED
+                  call_icon_visibility: DEFAULT
+                  callback_permission_status: ENABLED
+                  sip:
+                    status: ENABLED
+                    servers:
+                      - hostname: sip.example.com
+                        port: 5061
+              business_hours:
+                summary: "Jen v provozní době"
+                value:
+                  phone_number_id: "546379815217330"
+                  call_hours:
+                    status: ENABLED
+                    timezone_id: Europe/Prague
+                    weekly_operating_hours:
+                      - day_of_week: MONDAY
+                        open_time: "0900"
+                        close_time: "1700"
+              disable:
+                summary: "Vypnout volání"
+                value:
+                  phone_number_id: "546379815217330"
+                  status: DISABLED
+      responses:
+        '200':
+          description: "Nastavení odeslané Metě"
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: object
+                    properties:
+                      success:
+                        type: boolean
+                      phone_number_id:
+                        type: string
+                      calling:
+                        type: object
+                  - $ref: '#/components/schemas/Failure'
+              examples:
+                enabled:
+                  summary: OK
+                  value:
+                    success: true
+                    phone_number_id: "546379815217330"
+                    calling:
+                      status: ENABLED
+                      sip:
+                        status: ENABLED
+                        servers:
+                          - hostname: sip.example.com
+                            port: 5061
+                not_owned:
+                  summary: "Selhání na úrovni byznys logiky"
+                  value:
+                    success: false
+                    message: WhatsApp phone number not found for this apikey
+        '400':
+          description: Chybný požadavek
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: "'phone_number_id' must be the numeric ID of your WhatsApp phone number"
+        '502':
+          description: Meta Graph API unreachable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+              example:
+                success: false
+                message: "Graph API unreachable: ECONNRESET"
+
+  /whatsapp/calling/info:
+    post:
+      x-mint:
+        metadata:
+          sidebarTitle: "Nastavení volání"
+      tags:
+        - waba-calling
+      summary: "Zjistit nastavení volání"
+      description: "Aktuální nastavení volání vašeho čísla (bez SIP hesla)."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - phone_number_id
+              properties:
+                phone_number_id:
+                  type: string
+                  description: "ID vašeho WhatsApp čísla (jak ho vrací `/whatsapp/registration` nebo `/whatsapp/phone_numbers/list`)."
+            examples:
+              info:
+                summary: phone_number_id
+                value:
+                  phone_number_id: "546379815217330"
+      responses:
+        '200':
+          description: "Aktuální nastavení volání"
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: object
+                    properties:
+                      success:
+                        type: boolean
+                      phone_number_id:
+                        type: string
+                      calling:
+                        type: object
+                  - $ref: '#/components/schemas/Failure'
+              examples:
+                info:
+                  summary: OK
+                  value:
+                    success: true
+                    phone_number_id: "546379815217330"
+                    calling:
+                      status: ENABLED
+                      call_icon_visibility: DEFAULT
+                      callback_permission_status: ENABLED
+                      sip:
+                        status: ENABLED
+                        servers:
+                          - hostname: sip.example.com
+                            port: 5061
+                not_owned:
+                  summary: "Selhání na úrovni byznys logiky"
+                  value:
+                    success: false
+                    message: WhatsApp phone number not found for this apikey
+        '400':
+          description: Chybný požadavek
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: "'phone_number_id' must be the numeric ID of your WhatsApp phone number"
+        '502':
+          description: Meta Graph API unreachable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+              example:
+                success: false
+                message: "Graph API unreachable: ECONNRESET"
+
+  /whatsapp/calling/sip-credentials:
+    post:
+      x-mint:
+        metadata:
+          sidebarTitle: "SIP údaje"
+      tags:
+        - waba-calling
+      summary: "Zjistit SIP přihlašovací údaje"
+      description: "SIP nastavení vašeho čísla včetně hesla, které pro něj vygenerovala Meta. Slouží k digest autentizaci mezi Metou a vaším SIP serverem. Heslo platí pro kombinaci telefonního čísla a Meta aplikace."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - phone_number_id
+              properties:
+                phone_number_id:
+                  type: string
+                  description: "ID vašeho WhatsApp čísla (jak ho vrací `/whatsapp/registration` nebo `/whatsapp/phone_numbers/list`)."
+            examples:
+              credentials:
+                summary: phone_number_id
+                value:
+                  phone_number_id: "546379815217330"
+      responses:
+        '200':
+          description: "SIP nastavení včetně hesla"
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: object
+                    properties:
+                      success:
+                        type: boolean
+                      phone_number_id:
+                        type: string
+                      sip:
+                        type: object
+                        properties:
+                          status:
+                            type: string
+                          servers:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                hostname:
+                                  type: string
+                                port:
+                                  type: integer
+                                sip_user_password:
+                                  type: string
+                                  description: "SIP heslo pro digest autentizaci."
+                  - $ref: '#/components/schemas/Failure'
+              examples:
+                credentials:
+                  summary: OK
+                  value:
+                    success: true
+                    phone_number_id: "546379815217330"
+                    sip:
+                      status: ENABLED
+                      servers:
+                        - hostname: sip.example.com
+                          port: 5061
+                          sip_user_password: "Xk2...redacted"
+                not_owned:
+                  summary: "Selhání na úrovni byznys logiky"
+                  value:
+                    success: false
+                    message: WhatsApp phone number not found for this apikey
+        '400':
+          description: Chybný požadavek
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: "'phone_number_id' must be the numeric ID of your WhatsApp phone number"
+        '502':
+          description: Meta Graph API unreachable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+              example:
+                success: false
+                message: "Graph API unreachable: ECONNRESET"
+
+  /whatsapp/calling/permissions:
+    post:
+      x-mint:
+        metadata:
+          sidebarTitle: "Svolení k hovoru"
+      tags:
+        - waba-calling
+      summary: "Zjistit svolení k hovoru"
+      description: "Zda uživatel WhatsAppu povolil hovor od firmy z vašeho čísla a které akce s hovorem jsou právě teď povolené (včetně limitů)."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - phone_number_id
+                - user_wa_id
+              properties:
+                phone_number_id:
+                  type: string
+                  description: "ID vašeho WhatsApp čísla (jak ho vrací `/whatsapp/registration` nebo `/whatsapp/phone_numbers/list`)."
+                user_wa_id:
+                  type: string
+                  description: "WhatsApp ID uživatele — telefonní číslo v mezinárodním formátu."
+            examples:
+              permission:
+                summary: phone_number_id + user_wa_id
+                value:
+                  phone_number_id: "546379815217330"
+                  user_wa_id: "420777884070"
+      responses:
+        '200':
+          description: "Svolení k hovoru"
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - type: object
+                    properties:
+                      success:
+                        type: boolean
+                      phone_number_id:
+                        type: string
+                      user_wa_id:
+                        type: string
+                      permission:
+                        type: [object, "null"]
+                        properties:
+                          status:
+                            type: string
+                            description: "Stav svolení, např. `temporary`, `permanent`, `no_permission`."
+                          expiration_time:
+                            type: integer
+                            description: "Unix timestamp konce platnosti svolení."
+                      actions:
+                        type: array
+                        description: "Akce s hovorem a zda je lze nyní provést (limity určuje Meta)."
+                        items:
+                          type: object
+                  - $ref: '#/components/schemas/Failure'
+              examples:
+                temporary:
+                  summary: OK
+                  value:
+                    success: true
+                    phone_number_id: "546379815217330"
+                    user_wa_id: "420777884070"
+                    permission:
+                      status: temporary
+                      expiration_time: 1761292800
+                    actions:
+                      - action_name: start_call
+                        can_perform_action: true
+                        limits:
+                          - time_period: PT24H
+                            max_allowed: 5
+                            current_usage: 1
+                not_owned:
+                  summary: "Selhání na úrovni byznys logiky"
+                  value:
+                    success: false
+                    message: WhatsApp phone number not found for this apikey
+        '400':
+          description: Chybný požadavek
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: "'phone_number_id' must be the numeric ID of your WhatsApp phone number"
+        '502':
+          description: Meta Graph API unreachable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Failure'
+              example:
+                success: false
+                message: "Graph API unreachable: ECONNRESET"
+
 tags:
   - name: waba
     x-displayName: WhatsApp účty
@@ -1484,3 +1911,41 @@ tags:
     x-group: "Analytika"
     description: |
       Analytika zpráv, konverzací a šablon dané WABA.
+  - name: waba-calling
+    x-displayName: WhatsApp volání
+    x-group: "Volání"
+    description: |
+      Hlasové hovory přes WhatsApp (WhatsApp Business Calling, režim SIP) na vašem vlastním WhatsApp čísle.
+
+      1. Nasměrujte hovory na svůj SIP server přes `/whatsapp/calling/settings` (`sip.status` `ENABLED` + `sip.servers`). Meta pak posílá hovory od uživatelů jako SIP INVITE (TLS) na tento server; hovory od firmy jsou SIP INVITE z vašeho serveru do Mety.
+      2. Načtěte SIP heslo, které Meta pro číslo vygenerovala, přes `/whatsapp/calling/sip-credentials` a nastavte ho na svém SIP serveru (digest autentizace).
+      3. Před hovorem uživateli si vyžádejte svolení: pošlete zprávu `whatsapp_text` s `raw.interactive` typu `call_permission_request`. Odpověď uživatele přijde na váš callback jako událost `incoming` s `whatsapp.reply` = `call_permission_reply` a `whatsapp.call_permission` (`response`, `is_permanent`, `expiration_timestamp`, `response_source`). Aktuální stav ověříte přes `/whatsapp/calling/permissions`.
+
+      ### Události hovorů na callbacku
+
+      Události hovorů se doručují na callback URL vašeho API klíče (`default_callback_url`, podepsané hlavičkou `X-Request-Signature` jako každý callback) ve tvaru:
+
+      ```json
+      {
+        "type": "call",
+        "gateway": "whatsapp",
+        "timestamp": 1760688000,
+        "sender": "420777884070",
+        "recipient": "546379815217330",
+        "call": {
+          "id": "wacid.HBgLMTIxNTU1NTM2MDQVAgARGBQ2QjYxRjdCQ0Y5QUE3QTY0MDk2NgA=",
+          "event": "terminate",
+          "direction": "USER_INITIATED",
+          "status": "COMPLETED",
+          "start_time": "1760688010",
+          "end_time": "1760688100",
+          "duration": 90,
+          "phone_number_id": "546379815217330",
+          "display_phone_number": "420226633283",
+          "user_wa_id": "420777884070",
+          "user_name": "Jan Novak"
+        }
+      }
+      ```
+
+      `call.event` je `connect` (hovor začal), `terminate` (hovor skončil) nebo `status` (průběh hovoru od firmy: `call.status` `RINGING`, `ACCEPTED`, `REJECTED`). `sender` / `recipient` odpovídají směru hovoru; vaši stranu určuje `phone_number_id`.

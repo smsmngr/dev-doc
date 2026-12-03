@@ -37,6 +37,10 @@ Use [webhooks](/guides/webhooks) for real-time tracking. You learn about every c
 | `GET /requests?dates=` | Aggregated statistics per day, optionally per tag | Reports and dashboards |
 | `GET /inbox?date=` | Messages received on one day | Processing replies, a backup for webhooks |
 
+<Note>
+  The `date` and `dates` parameters refer to days in UTC. So a message sent at 00:30 Central European Summer Time still belongs to the previous day.
+</Note>
+
 ---
 
 ## Status of a single message
@@ -54,7 +58,7 @@ curl "https://rest-api.smsmngr.com/v1/message?id=e27ff0ac-87b5-4e1d-b644-5fc6029
   "message": {
     "status_code": "200",
     "delivery_code": "201",
-    "status_info": "Delivered",
+    "status_info": null,
     "tag": "newsletter",
     "body": "Hello, your order is on its way.",
     "to": { "phone_number": "420777123456" },
@@ -77,9 +81,9 @@ curl "https://rest-api.smsmngr.com/v1/message?id=e27ff0ac-87b5-4e1d-b644-5fc6029
 
 | Field | Description |
 | --- | --- |
-| `status_code` | The sending status code. `200` means sent. |
-| `delivery_code` | The delivery status code. `201` means delivered, `202` means seen. |
-| `status_info` | A text description of the status, for example `Delivered`. |
+| `status_code` | The sending status code. `200` means sent. `101` means the message is waiting for approval before it's sent. |
+| `delivery_code` | The delivery status code. `201` means delivered, `202` means seen. Codes `302`–`309` mean the message was rejected before sending. |
+| `status_info` | The reason a message failed (`delivery_code` `300`) or the reason it's waiting for approval (`status_code` `101`). Otherwise `null`. See [The status_info field](#the-status_info-field). |
 | `tag`, `body`, `to` | The tag, text and recipient of the message as you sent them. |
 | `request_id` | The ID of the request you sent the message in. |
 | `ts_created`, `ts_sent`, `ts_delivered`, `ts_seen`, `ts_clicked`, `ts_updated` | When the message was created, sent, delivered, seen, clicked and last updated. The value is `null` until the event happens. |
@@ -87,8 +91,80 @@ curl "https://rest-api.smsmngr.com/v1/message?id=e27ff0ac-87b5-4e1d-b644-5fc6029
 | `flow_index` | The index of the `flow` step that was used. |
 | `flow_status` | Status codes (`status_code`, `delivery_code`) for each step, keyed by step index. |
 | `price` | The price of the message. |
+| `step` | Only with the `detail=step` parameter. The `flow` step the message is currently on. See [Flow step detail](#flow-step-detail). |
 
 Status codes are strings (`"200"`, not `200`), so compare them as strings. For the meaning of every code, see the [error reference](/reference/errors).
+
+### Waiting for approval and rejection
+
+These codes tell you that a message wasn't sent:
+
+| Code | Field | Meaning |
+| --- | --- | --- |
+| `101` | `status_code` | The message is waiting for approval before it's sent. The reason is in `status_info`. |
+| `302` | `delivery_code` | Invalid phone number. |
+| `303` | `delivery_code` | Rejected destination. Sending to it isn't allowed, or the API key's destination restriction forbids it. |
+| `304` | `delivery_code` | The recipient is on the blacklist or has opted out. |
+| `305` | `delivery_code` | Invalid message. |
+| `306` | `delivery_code` | Too many messages to the same recipient in a short period of time. |
+| `307` | `delivery_code` | Insufficient credit. |
+| `308` | `delivery_code` | The request came from a blocked IP address. |
+| `309` | `delivery_code` | The message was waiting for approval and wasn't approved. |
+
+The webhook also reports codes `302`–`309`, as `result: rejected` with the code in the `result_info` field. The webhook doesn't report waiting for approval (`101`). You can find it only with `GET /message`.
+
+### The status_info field
+
+The `status_info` field is filled in only in two cases. Otherwise it's `null`, even for a delivered message.
+
+- **The message failed** (`delivery_code` `300`). The reason is filled in only for WhatsApp, Facebook Messenger, and push notifications. It's the error the channel provider reported for your own account. A flow step whose TTL expired has the value `TTL expired`. For the other channels it stays `null`.
+- **The message is waiting for approval** (`status_code` `101`). The field holds the reason, for example `[101] Waiting for approval (link_limited)`.
+
+### Flow step detail
+
+With the `detail=step` parameter, the response adds a `step` object. It describes the `flow` step the message is currently on and contains the text, sender, and recipient that are actually sent. The top-level `body` field holds only the body from the root of the request. It doesn't show a body set on the flow step.
+
+```bash cURL
+curl "https://rest-api.smsmngr.com/v1/message?id=e27ff0ac-87b5-4e1d-b644-5fc6029e2a11&detail=step" \
+  -H "x-api-key: YOUR_API_KEY"
+```
+
+```json Response (excerpt)
+{
+  "success": true,
+  "message": {
+    "status_code": "200",
+    "delivery_code": null,
+    "status_info": null,
+    "body": "Your order is on its way.",
+    "to": { "phone_number": "420777123456" },
+    "flow": [
+      { "viber": { "sender": "MyShop", "body": "Your order is on its way. Track it in the app." } },
+      { "sms": {} }
+    ],
+    "flow_index": "0",
+    "step": {
+      "index": 0,
+      "channel": "viber",
+      "gateway": null,
+      "sender": "MyShop",
+      "body": "Your order is on its way. Track it in the app.",
+      "to": "420777123456"
+    }
+  }
+}
+```
+
+| Field | Description |
+| --- | --- |
+| `index` | The index of the step in `flow`. |
+| `channel` | The channel of the step, for example `sms`, `viber`, or `whatsapp_text`. |
+| `gateway` | The gateway of the step, if the step has one. Otherwise `null`. |
+| `sender` | The sender used for the step. It's the step's own sender, otherwise the sender from the root of the request. |
+| `body` | The text the step sends. It's the step's own body, otherwise the body from the root of the request. |
+| `to` | The recipient's phone number. |
+
+If the message has no such step, `step` is `null`. A `detail` value other than `step` returns a `400` error.
 
 For a message with several steps, such as Viber with an SMS fallback, `flow_index` tells you which step was used. `flow_status` shows the status of each step separately.
 
@@ -106,7 +182,7 @@ Messages sent through `POST /messages` in JSON API v2 have IDs with a recipient 
 
 | Parameter | Required | Description |
 | --- | --- | --- |
-| `date` | yes | The day, as `YYYY-MM-DD`. |
+| `date` | yes | The day, as `YYYY-MM-DD`, in UTC. |
 | `tag` | no | Returns only messages with this tag. Comma-separated tags are normalized and sorted before comparison, so their order doesn't matter. |
 | `phone_number` | no | Returns only messages for this recipient phone number. |
 | `subid` | no | The sub-account ID. The default is `default`. |
@@ -213,7 +289,7 @@ while True:
 
 ## Statistics for one request
 
-`GET /request` returns aggregated statistics for one send request. Use the `request_id` that JSON API v2 returned when you sent the messages as `id`. Statistics are kept per day, so you also pass `date`.
+`GET /request` returns aggregated statistics for one send request. Use the `request_id` that JSON API v2 returned when you sent the messages as `id`. Statistics are kept per day, so you also pass `date` — the day in UTC.
 
 ```bash cURL
 curl "https://rest-api.smsmngr.com/v1/request?date=2026-07-30&id=bc36f3d1-d284-463a-921b-a3560c154649" \
@@ -254,11 +330,11 @@ Every value in the `request` object is a string, including counters and times. I
 
 ## Statistics per day and per tag
 
-`GET /requests` aggregates statistics for whole days. Pass one or more comma-separated dates in the `dates` parameter.
+`GET /requests` aggregates statistics for whole days. Pass one or more comma-separated dates in the `dates` parameter. Each message is counted on the day (UTC) it was sent. This also applies to delivery reports that arrive later.
 
 | Parameter | Required | Description |
 | --- | --- | --- |
-| `dates` | yes | Comma-separated dates, for example `2026-07-29,2026-07-30`. |
+| `dates` | yes | Comma-separated dates, for example `2026-07-29,2026-07-30`. Days in UTC. |
 | `tag` | no | Returns statistics only for messages with this tag. |
 | `group` | no | The value `tag` returns a per-tag breakdown instead of a daily total. |
 | `subid` | no | The sub-account ID. The default is `default`. |
@@ -387,7 +463,7 @@ The real response includes every field of the daily total for each tag, includin
 
 ## Received messages
 
-`GET /inbox` returns the messages you received on the given day. It includes replies to your messages as well as unsolicited inbound messages.
+`GET /inbox` returns the messages you received on the given day (UTC). It includes replies to your messages as well as unsolicited inbound messages.
 
 ```bash cURL
 curl "https://rest-api.smsmngr.com/v1/inbox?date=2026-07-30" \

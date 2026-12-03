@@ -12,7 +12,7 @@ SmsManager posílá tři typy webhook událostí:
 
 <CardGroup cols={1}>
   <Card title="sentMessage" icon="paper-plane">
-    Zavoláno při každé změně stavu odchozí zprávy. Můžete obdržet více událostí na zprávu dle průběhu doručení — například nejprve `sent`, pak `delivered`. Hodnoty stavu zahrnují: `sending`, `sent`, `delivered`, `undelivered`, `rejected`, `failed` a `seen`.
+    Zavoláno při každé změně stavu odchozí zprávy. Můžete obdržet více událostí na zprávu dle průběhu doručení — například nejprve `sent`, pak `delivered`. Hodnoty stavu zahrnují: `sending`, `sent`, `delivered`, `undelivered`, `rejected`, `failed`, `seen` a `clicked`.
   </Card>
 
   <Card title="incomingReplyMessage" icon="reply">
@@ -53,9 +53,28 @@ curl -X POST https://rest-api.smsmngr.com/v1/apikey/update \
   }'
 ```
 
+Při uložení `default_callback_url` pošle SmsManager na adresu ověřovací požadavek: nepodepsaný `POST` s tělem `[]`. URL se uloží, jen když váš endpoint do 5 sekund odpoví stavem `2xx`. Podrobnosti najdete v konceptu [Doručování webhooků](/concepts/webhook-delivery#ověřovací-požadavek-při-uložení-url).
+
 <Tip>
   Doporučujeme nastavit `callback` v každém požadavku.
 </Tip>
+
+---
+
+## Ověření podpisu
+
+Uložením `default_callback_url` vznikne vašemu API klíči podpisové tajemství. SmsManager jím podepisuje webhooky a podpis posílá v hlavičce `X-Request-Signature`. Podle podpisu poznáte, že požadavek poslal SmsManager a že se jeho tělo cestou nezměnilo.
+
+1. Načtěte tajemství přes `GET /apikey/me` z pole `me.callback_secret`.
+2. Z přijatého těla spočítejte HMAC-SHA256 s tajemstvím jako klíčem. Počítejte ze surových bajtů těla, ještě před parsováním JSON.
+3. Výsledek zapsaný jako 64 malých hexadecimálních znaků porovnejte s hlavičkou `X-Request-Signature`.
+4. Když se hodnoty liší, požadavek odmítněte, například stavem `401`.
+
+```text
+X-Request-Signature = hex( HMAC-SHA256( callback_secret, raw_request_body ) )
+```
+
+Hotové příklady pro Node.js, PHP a Python, kontrolní hodnoty a pravidla pro výměnu tajemství najdete v konceptu [Doručování webhooků](/concepts/webhook-delivery#podpis-požadavku-x-request-signature).
 
 ---
 
@@ -89,14 +108,19 @@ SmsManager posílá na vaši callback URL **pole** objektů událostí. Více ud
 ]
 ```
 
-Objekt specifický pro kanál (`sms`, `viber`, `whatsapp_template` nebo `whatsapp_body`) se liší podle hodnoty `gateway`:
+Objekt specifický pro kanál má stejný klíč jako hodnota `gateway`:
 
-| Hodnota `gateway` | Klíč objektu kanálu | Významná pole |
+| Hodnota `gateway` | Klíč objektu kanálu | Pole |
 | --- | --- | --- |
-| `sms` | `sms` | `sender`, `country` (MCC), `operator` (MNC), `price_czk`, `price_eur`, `count` (segmenty) |
-| `viber` | `viber` | `sender`, `country`, `operator`, `price_czk`, `price_eur` |
-| `whatsapp_template` | `whatsapp_template` | `sender`, `country`, `operator`, `price_czk`, `price_eur` |
-| `whatsapp_text` | `whatsapp_body` | `sender`, `country`, `operator`, `price_czk`, `price_eur` |
+| `sms` | `sms` | `gateway`, `sender`, `country` (MCC), `operator` (MNC), `price_czk`, `price_eur`, `count` (segmenty) |
+| `viber` | `viber` | `sender`, `country`, `operator`, `price_czk`, `price_eur`, `count` |
+| `whatsapp_template` | `whatsapp_template` | `sender`, `country`, `operator`, `price_czk`, `price_eur`, `count` |
+| `whatsapp_text` | `whatsapp_text` | `sender`, `country`, `operator`, `price_czk`, `price_eur`, `count` |
+| `rcs` | `rcs` | `sender`, `country`, `operator`, `price_czk`, `price_eur`, `count` |
+| `fbm` | `fbm` | `sender` (ID facebookové stránky), `price_czk`, `price_eur`, `count` |
+| `push` | `push` | `sender` (aplikace), `price_czk`, `price_eur`, `count`, `invalid_devices` |
+
+U kanálů mimo SMS je `count` vždy `1`. Pole `invalid_devices` obsahuje push tokeny, které push služba odmítla jako již neplatné. Odeberte je ze svého backendu. Pole se posílá, jen když takové tokeny existují. Odesílání popisují průvodci [Odesílání push notifikací](/guides/send-push) a [Facebook Messenger a Instagram](/guides/send-messenger).
 
 ---
 
@@ -151,7 +175,9 @@ rejected   (validace nebo směrování selhalo — zpráva nikdy neopustila SmsM
 failed     (selhání na úrovni operátora)
 ```
 
-Pro Viber a WhatsApp můžete také obdržet událost `seen`, když příjemce zprávu otevře.
+U Viberu, WhatsAppu a RCS můžete také obdržet událost `seen`, když příjemce zprávu otevře.
+
+U push notifikací dorazí stavy `delivered`, `seen` a `clicked` jen tehdy, když je vaše aplikace nahlásí přes `POST /push/status`. Nahlášené `read` dorazí jako `seen`. Facebook Messenger hlásí `sent` a `delivered`, při chybě `failed`. Přečtení zprávy (`seen`) nehlásí.
 
 <Note>
   Váš webhook handler musí být idempotentní — SmsManager může ve vzácných případech doručit stejnou událost vícekrát (síťové opakování). Použijte `message_id` \+ `result` jako klíč pro deduplikaci.
@@ -198,15 +224,56 @@ Pro Viber a WhatsApp můžete také obdržet událost `seen`, když příjemce z
 ]
 ```
 
-Pole `gateway` u příchozích událostí nabývá hodnot `sms`, `viber`, `whatsapp` nebo `rcs`.
+Pole `gateway` u příchozích událostí nabývá hodnot `sms`, `viber`, `whatsapp`, `rcs`, `fbm` nebo `instagram`.
 
 <Tip>
   Na odpovědi můžete reagovat automaticky. Objektem `params._incoming` nastavíte zprávě automatické odpovědi podle klíčového slova nebo tlačítka a vlastní `callback` pro její příchozí události. Postup popisuje návod [Automatické odpovědi a příchozí zprávy](/guides/auto-replies).
 </Tip>
 
+### Zprávy z Messengeru a Instagramu
+
+Zprávy z Facebook Messengeru mají `gateway: fbm`, přímé zprávy z Instagramu `gateway: instagram`. Odesílatelem není telefonní číslo:
+
+| Pole | Messenger (`fbm`) | Instagram (`instagram`) |
+| --- | --- | --- |
+| `sender` | ID uživatele platné pro vaši stránku (PSID) | ID uživatele platné pro váš účet (IGSID) |
+| `recipient` | ID vaší facebookové stránky | ID vašeho účtu Instagramu |
+| Objekt s detailem | `fbm` | `instagram` |
+
+Objekt `fbm`, respektive `instagram`, je u běžné textové zprávy prázdný. Jinak popisuje, co uživatel udělal:
+
+| Pole | Popis |
+| --- | --- |
+| `reply` | Druh interakce: `quick_reply` (klepnutí na rychlou odpověď), `postback` (klepnutí na tlačítko) nebo `reaction` (reakce na zprávu). |
+| `button` | Stisknuté tlačítko: `payload` a `text` u rychlé odpovědi, `payload` a `title` u tlačítka. |
+| `reaction` | Reakce: `message_id` zprávy, na kterou uživatel reagoval, a `emoji`. |
+| `context_message_id` | ID zprávy, na kterou uživatel odpovídá. |
+| `reply_to_story` | Příběh Instagramu, na který uživatel odpovídá (`id`, `url`). |
+| `attachments` | Všechny přílohy zprávy, pokud jich má víc. První z nich je také v `media`. |
+| `unsupported_type` | Typ přílohy, který SmsManager nepodporuje, například `share`, `story_mention`, `ig_reel` nebo `fallback`. |
+
+```json incomingMessage z Instagramu
+[
+  {
+    "gateway": "instagram",
+    "timestamp": 1700000000,
+    "type": "incoming",
+    "sender": "5550001112223334",
+    "recipient": "17841400000000001",
+    "body": "M",
+    "instagram": {
+      "reply": "quick_reply",
+      "button": { "payload": "SIZE_M", "text": "M" }
+    }
+  }
+]
+```
+
+Jak stránku nebo účet zaregistrovat a jak na zprávy odpovídat, popisuje průvodce [Facebook Messenger a Instagram](/guides/send-messenger).
+
 ### Příchozí zprávy s médiem
 
-Když vám zákazník přes WhatsApp nebo RCS pošle přílohu, událost obsahuje nepovinný objekt `media`. Příloha může být obrázek, video, audio, dokument, nálepka, sdílená poloha nebo kontaktní karty. Soubor SmsManager uloží na trvalou veřejnou URL v poli `url`. Popisek média dorazí v `media.caption` a, pokud zpráva nemá jiný text, také v `body`.
+Když vám zákazník přes WhatsApp, RCS, Messenger nebo Instagram pošle přílohu, událost obsahuje nepovinný objekt `media`. Příloha může být obrázek, video, audio, dokument, nálepka, sdílená poloha nebo kontaktní karty. Soubor SmsManager uloží na trvalou veřejnou URL v poli `url`. Popisek média dorazí v `media.caption` a, pokud zpráva nemá jiný text, také v `body`.
 
 ```json incomingMessage s médiem
 [
@@ -255,12 +322,17 @@ Než soubor stáhnete, ověřte, že objekt obsahuje pole `url`. Pokud chybí, d
 - **Logujte surové webhook payloady.** Uložte surové JSON tělo vedle svých zpracovaných dat, abyste mohli přehrát události při ladění bez závislosti na oknu opakování SmsManageru.
 - **Validujte `message_id` proti vašim záznamům.** Ignorujte události pro message ID, které neznáte to chrání proti podvrženým webhook požadavkům.
 - **Používejte HTTPS.** Vždy vystavujte svůj webhook endpoint přes HTTPS pro ochranu obsahu zprávy a doručovacích metadat při přenosu.
+- **Ověřujte podpis.** Hlavička `X-Request-Signature` potvrzuje, že požadavek poslal SmsManager a že se jeho tělo nezměnilo. Postup najdete v sekci [Ověření podpisu](#ověření-podpisu).
 
 ---
 
 ## Kódy `result_info`
 
-Pole `result_info` je nepovinné — může chybět nebo být prázdné. Pokud je vyplněné, upřesňuje výsledek ve formátu `[kód] Popis`. SmsManager ho vyplňuje u zamítnutých zpráv, například `[302] Invalid number` nebo `[307] Insufficient credit`. Může obsahovat i chybu od poskytovatele kanálu, například chybový kód WhatsAppu.
+Pole `result_info` je nepovinné — může chybět nebo být prázdné. Pokud je vyplněné, upřesňuje výsledek, obvykle ve formátu `[kód] Popis`.
+
+- U zamítnutých zpráv (`result: rejected`) ho vyplňuje SmsManager, například `[302] Invalid number` nebo `[307] Insufficient credit`.
+- U selhání (`result: failed`) obsahuje popis chyby jen u WhatsAppu, Facebook Messengeru a push notifikací. Jde o chybu, kterou poskytovatel kanálu nahlásil pro váš vlastní účet. Krok flow, kterému vypršelo TTL, má hodnotu `TTL expired`. U SMS, Viberu a RCS se `result_info` u `failed` neposílá.
+- U ostatních výsledků se `result_info` neposílá.
 
 Všechny stavové kódy a hodnoty `result_info` najdete v [přehledu chyb](/reference/errors).
 
@@ -274,6 +346,8 @@ Používejte `result` (strojově čitelný enum) ve vaší aplikační logice a 
 POST https://yourapp.com/webhooks/sms HTTP/1.1
 Content-Type: application/json
 User-Agent: SmsManager (https://smsmanager.com)
+X-Request-Id: ce6bb736-2d29-f5b6-9aa2-846f87306658
+X-Request-Signature: b797b0d9eef705cff6ea96c2df07bd9491c40c09fc77fef2509982a927659e67
 
 [
   {
@@ -297,6 +371,8 @@ User-Agent: SmsManager (https://smsmanager.com)
   }
 ]
 ```
+
+Hlavička `X-Request-Id` identifikuje doručení. Hlavičku `X-Request-Signature` požadavek nese, jen když má váš API klíč podpisové tajemství. Tělo ve skutečnosti dorazí jako JSON na jednom řádku bez mezer; zde je rozepsané kvůli čitelnosti. Podpis se počítá ze skutečně přijatých bajtů, viz [Ověření podpisu](#ověření-podpisu). Hodnoty obou hlaviček jsou v této ukázce jen ilustrační. Příklad, který si můžete přepočítat, najdete v konceptu [Doručování webhooků](/concepts/webhook-delivery#kontrolní-hodnoty).
 
 ---
 

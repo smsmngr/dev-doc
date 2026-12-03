@@ -1,0 +1,441 @@
+---
+title: "Sending push notifications"
+sidebarTitle: "Push notifications"
+description: "Send push notifications to Android and iOS apps and to PWAs through the push channel of the JSON API v2: upload your FCM, APNs or Web Push credentials, send a notification with an SMS fallback, and report the delivery status from your app."
+---
+
+The `push` channel delivers a notification to your mobile app (Android, iOS) or to your PWA. The notification goes through Firebase Cloud Messaging (FCM), Apple Push Notification service (APNs) or native Web Push — with the credentials you upload to your account once. If the notification doesn't arrive, the multi-channel `flow` sends an SMS instead.
+
+## Prerequisites
+
+- An Android app, an iOS app or a PWA that can subscribe to push notifications.
+- Credentials for the push service: the service account JSON from Firebase, the APNs authentication key (`.p8`), or nothing — we generate the Web Push keys for you.
+- An SmsManager API key. Credentials are uploaded by a key with scope `full` or `rest-api`.
+- Base URL for sending: `https://api.smsmngr.com/v2`
+- Base URL for account management: `https://rest-api.smsmngr.com/v1`
+- Authentication header: `x-api-key: YOUR_API_KEY`
+
+<Warning>
+  Your API key belongs on your server only. Never put it into a mobile app, a PWA or a service worker. The app calls a single endpoint — `POST /push/status` — and that endpoint requires no API key.
+</Warning>
+
+---
+
+<Steps>
+  <Step title="Upload your app's credentials">
+    Upload the credentials once with `POST /v1/push/credentials` in the REST API. They belong to a **sender** — one app, which you name for example by its bundle ID `com.example.app`. One sender can hold FCM, APNs and Web Push credentials (the Android, iOS and web versions of the same app). Send a separate request for each platform.
+
+    <Tabs>
+      <Tab title="FCM (Android, PWA with Firebase)">
+        In the Firebase console, open **Project settings** → **Service accounts** and click **Generate new private key**. Send the downloaded JSON unchanged in the `service_account` field — as an object or as a JSON string.
+
+        ```bash cURL
+        curl -X POST https://rest-api.smsmngr.com/v1/push/credentials \
+          -H "x-api-key: YOUR_API_KEY" \
+          -H "Content-Type: application/json" \
+          -d '{
+            "platform": "fcm",
+            "sender": "com.example.app",
+            "service_account": {
+              "type": "service_account",
+              "project_id": "my-app-12345",
+              "private_key": "-----BEGIN PRIVATE KEY-----\nYOUR_PRIVATE_KEY\n-----END PRIVATE KEY-----\n",
+              "client_email": "firebase-adminsdk-abc12@my-app-12345.iam.gserviceaccount.com"
+            }
+          }'
+        ```
+      </Tab>
+      <Tab title="APNs (iOS)">
+        In Apple Developer, open **Certificates, Identifiers & Profiles** → **Keys** and create an authentication key (`.p8`). Send its contents, its Key ID, your Team ID and the app's bundle ID. Only token-based authentication is supported, `.p12` certificates are not.
+
+        ```bash cURL
+        curl -X POST https://rest-api.smsmngr.com/v1/push/credentials \
+          -H "x-api-key: YOUR_API_KEY" \
+          -H "Content-Type: application/json" \
+          -d '{
+            "platform": "apns",
+            "sender": "com.example.app",
+            "key_id": "ABC123DEFG",
+            "team_id": "DEF123GHIJ",
+            "bundle_id": "com.example.app",
+            "environment": "production",
+            "private_key": "-----BEGIN PRIVATE KEY-----\nYOUR_P8_KEY\n-----END PRIVATE KEY-----"
+          }'
+        ```
+
+        Set `environment` to `production` for App Store and TestFlight builds. Use `development` for builds installed from Xcode.
+      </Tab>
+      <Tab title="Web Push (PWA without Firebase)">
+        Send only `subject` — a `mailto:` address or an `https:` URL where push services can contact you. We generate the VAPID key pair for you. You can import an existing pair in the `public_key` and `private_key` fields.
+
+        ```bash cURL
+        curl -X POST https://rest-api.smsmngr.com/v1/push/credentials \
+          -H "x-api-key: YOUR_API_KEY" \
+          -H "Content-Type: application/json" \
+          -d '{
+            "platform": "webpush",
+            "sender": "com.example.app",
+            "subject": "mailto:dev@example.com"
+          }'
+        ```
+
+        The response contains the VAPID public key. Your PWA passes it to `PushManager.subscribe()` as `applicationServerKey`.
+
+        ```json Response
+        {
+          "success": true,
+          "platform": "webpush",
+          "sender": "com.example.app",
+          "public_key": "BJy-ArPuXCYMb6SxER7fQMFOYgnpgNg6rgHWMD_NhK9RmO0TcJcJQza8Zm54rDQeVKmB_KAv1Ux0EgBfzLVqdn0"
+        }
+        ```
+      </Tab>
+    </Tabs>
+
+    <Note>
+      New credentials take effect within about 5 minutes. We validate credentials only locally (format and key type) and don't test them against Firebase or Apple. An invalid key may therefore show up only when you send.
+    </Note>
+  </Step>
+  <Step title="Collect push tokens">
+    Your app subscribes to notifications and sends its token to your backend. Store it there together with the user's phone number. When you send, you put it into the recipient object (`to`):
+
+    | Field in `to` | Push service | Value |
+    | --- | --- | --- |
+    | `push_fcm` | FCM | Firebase Cloud Messaging registration token — an Android app, an iOS app with Firebase or a PWA with the Firebase JS SDK (`getToken()`). |
+    | `push_apns` | APNs | Device token of an iOS app converted to a hex string. |
+    | `push_web` | Web Push | A PWA subscription: `PushSubscription.toJSON()` encoded as base64url. |
+
+    In a PWA without Firebase, build the `push_web` value like this:
+
+    ```js Subscribing in a PWA
+    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: VAPID_PUBLIC_KEY });
+    const push_web = btoa(JSON.stringify(sub.toJSON())).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+    ```
+
+    Fetch the VAPID public key on your server with `GET /v1/push/credentials` and embed it in your PWA build. We accept only endpoints of browser push services (`fcm.googleapis.com`, `updates.push.services.mozilla.com`, `*.push.apple.com`, `*.notify.windows.com`).
+  </Step>
+  <Step title="Send a push notification">
+    From your server, send a message with a `push` step in `flow` and the tokens in `to`. Name the app in the step's `sender`. The `sender` field is required in the `push` step — the sender from the root object is not used for push.
+
+    ```json Request body
+    {
+      "to": [
+        { "push_fcm": "fMEP0vJqS0yGq7bH4mZxQ1:APA91bE7cRk2..." }
+      ],
+      "flow": [
+        {
+          "push": {
+            "sender": "com.example.app",
+            "title": "Order update",
+            "body": "Your order has shipped",
+            "data": { "order_id": "ORD-1001" }
+          }
+        }
+      ]
+    }
+    ```
+
+    ```bash cURL
+    curl -X POST https://api.smsmngr.com/v2/message \
+      -H "x-api-key: YOUR_API_KEY" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "to": [
+          { "push_fcm": "fMEP0vJqS0yGq7bH4mZxQ1:APA91bE7cRk2..." }
+        ],
+        "flow": [
+          {
+            "push": {
+              "sender": "com.example.app",
+              "title": "Order update",
+              "body": "Your order has shipped",
+              "data": { "order_id": "ORD-1001" }
+            }
+          }
+        ]
+      }'
+    ```
+
+    The notification goes to all of the recipient's push tokens. One object in `to` carries at most one token per push service. To reach several devices on the same service, send one object per device.
+  </Step>
+  <Step title="Add an SMS fallback">
+    Add an `sms` step after the `push` step and add `phone_number` to `to`. In the `push` step, set `ttl` (in minutes) and `ttl_condition`.
+
+    ```json Request body
+    {
+      "to": [
+        {
+          "phone_number": "420777123456",
+          "push_fcm": "fMEP0vJqS0yGq7bH4mZxQ1:APA91bE7cRk2..."
+        }
+      ],
+      "body": "Your order has shipped",
+      "flow": [
+        {
+          "push": {
+            "sender": "com.example.app",
+            "title": "Order update",
+            "ttl": 5,
+            "ttl_condition": "delivered"
+          }
+        },
+        {
+          "sms": {
+            "sender": "MyShop"
+          }
+        }
+      ]
+    }
+    ```
+
+    If the notification can't be handed to the push service at all, the SMS goes out immediately. If the app doesn't report the `delivered` status within 5 minutes, the SMS goes out when the TTL expires. To report the status, see [Reporting status from your app](#reporting-status-from-your-app).
+  </Step>
+</Steps>
+
+---
+
+## Senders and credentials
+
+A sender is one app. If you have several apps, register a separate sender for each. The first upload registers the sender. Uploading again replaces the credentials of that platform.
+
+Child keys that share the main key's senders can send with its push senders too. Only the main key changes the credentials of a shared sender.
+
+`GET /v1/push/credentials` returns your senders and the platforms each has configured. Private keys are never returned.
+
+```bash cURL — list senders
+curl https://rest-api.smsmngr.com/v1/push/credentials \
+  -H "x-api-key: YOUR_API_KEY"
+```
+
+```json Response
+{
+  "success": true,
+  "senders": [
+    {
+      "sender": "com.example.app",
+      "shared": false,
+      "fcm": {
+        "project_id": "my-app-12345",
+        "client_email": "firebase-adminsdk-abc12@my-app-12345.iam.gserviceaccount.com",
+        "updated_at": "2026-11-02T09:15:00.000Z"
+      },
+      "apns": null,
+      "webpush": {
+        "subject": "mailto:dev@example.com",
+        "public_key": "BJy-ArPuXCYMb6SxER7fQMFOYgnpgNg6rgHWMD_NhK9RmO0TcJcJQza8Zm54rDQeVKmB_KAv1Ux0EgBfzLVqdn0",
+        "updated_at": "2026-11-02T09:25:00.000Z"
+      }
+    }
+  ]
+}
+```
+
+Delete credentials with `DELETE /v1/push/credentials`. With the `platform` field you delete one platform only, without it the whole sender. Notifications with that sender then start failing within about 5 minutes.
+
+```bash cURL — delete APNs credentials
+curl -X DELETE https://rest-api.smsmngr.com/v1/push/credentials \
+  -H "x-api-key: YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "sender": "com.example.app",
+    "platform": "apns"
+  }'
+```
+
+<Warning>
+  Replacing the VAPID key pair invalidates existing Web Push subscriptions. Users then have to subscribe again.
+</Warning>
+
+---
+
+## Notification content
+
+Set the title in `title` and the text in `body` of the `push` step. When the step has no `body`, the `body` from the root object is used. Send custom data for your app in the `data` object.
+
+Every notification carries our `message_id`. Your app needs it to report the status. The `message_id` key in `data` is therefore reserved.
+
+| Push service | Where the app finds `message_id` | Custom `data` |
+| --- | --- | --- |
+| FCM | `data.message_id` | In `data`. All values are converted to strings. |
+| APNs | A top-level `message_id` key next to `aps` | The keys are added to the top level of the payload next to `aps`. |
+| Web Push | `message_id` in the JSON payload | In the `data` field of the JSON payload. |
+
+With native Web Push, the payload is always just JSON for the service worker: `{title, body, icon, image, url, tag, data, message_id}`. The service worker has to show the notification itself with `showNotification()`.
+
+Other fields of the `push` step apply to some push services only:
+
+| Field | Push service | Meaning |
+| --- | --- | --- |
+| `platform` | all | Sends the notification only to the token of one service: `fcm` (`android`), `apns` (`ios`) or `webpush` (`web`). When the recipient has no token for it, the step fails. |
+| `priority` | all | `high` (default) or `normal`. |
+| `image` | FCM, Web Push | URL of the image shown in the notification. |
+| `data_only` | FCM | Sends a data-only message, without the `notification` block. `title`, `body` and `image` arrive in `data` and the app shows the notification itself. |
+| `badge` | APNs | The number on the app icon. The value `0` removes the badge. |
+| `sound` | APNs | Name of the sound file. The default `default` plays the system sound, `false` sends the notification without sound. |
+| `mutable_content` | APNs | On by default. It triggers your Notification Service Extension, which you need to report `delivered` from iOS. |
+| `icon`, `url`, `tag` | Web Push | The notification icon, the URL opened on click, and the tag under which a newer notification replaces an older one. |
+
+For the full list of fields, see the `POST /message` endpoint in the [JSON API v2 reference](/api-reference/json-v2/overview).
+
+---
+
+## Reporting status from your app
+
+We know the `delivered`, `seen` and `clicked` statuses only when your app reports them. Your app or service worker reports them to `POST /push/status`:
+
+- `delivered` — the notification reached the device,
+- `read` — the user saw the content in the app (reported as `seen` in the webhook),
+- `clicked` — the user tapped the notification.
+
+The endpoint is called **without an API key**. The notification is identified only by the `message_id` from its payload.
+
+```bash cURL
+curl -X POST https://api.smsmngr.com/v2/push/status \
+  -H "Content-Type: application/json" \
+  -d '{
+    "message_id": "0d9c4f1e-7a7b-4c43-9a55-2f0e8a4d1b6c",
+    "status": "delivered"
+  }'
+```
+
+We always answer a valid request body with `202`. The report is processed asynchronously. An unknown `message_id` and a move back to a lower status (for example `delivered` after `clicked`) are silently ignored. The optional `timestamp` field carries the Unix time of the event in seconds.
+
+Where to report the status from:
+
+| Platform | `delivered` | `clicked` |
+| --- | --- | --- |
+| iOS | From the Notification Service Extension (`didReceive(_:withContentHandler:)`). | From `userNotificationCenter(_:didReceive:withCompletionHandler:)` after the notification is tapped. |
+| Android | From `FirebaseMessagingService.onMessageReceived`. | From the activity opened by tapping the notification. |
+| PWA | From the `push` event in the service worker, inside `event.waitUntil(...)`. | From the `notificationclick` event. |
+
+Report the `read` status when your app shows the notification's content to the user.
+
+<Note>
+  On Android, notifications for an app running in the background go straight to the system tray and `onMessageReceived` is not called. To report delivery in the background, set `data_only: true` in the `push` step and show the notification yourself in `onMessageReceived`.
+</Note>
+
+The endpoint allows CORS, so a service worker or a web page calls it directly. A service worker example for native Web Push:
+
+```js Service worker
+const STATUS_URL = 'https://api.smsmngr.com/v2/push/status';
+
+function report(message_id, status) {
+  return fetch(STATUS_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message_id, status })
+  }).catch(() => {});
+}
+
+self.addEventListener('push', (event) => {
+  const msg = event.data.json(); // {title, body, icon, image, url, tag, data, message_id}
+  event.waitUntil(Promise.all([
+    self.registration.showNotification(msg.title, {
+      body: msg.body,
+      icon: msg.icon,
+      image: msg.image,
+      tag: msg.tag,
+      data: { url: msg.url, message_id: msg.message_id }
+    }),
+    report(msg.message_id, 'delivered')
+  ]));
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const { url, message_id } = event.notification.data || {};
+  event.waitUntil(Promise.all([
+    report(message_id, 'clicked'),
+    url ? clients.openWindow(url) : Promise.resolve()
+  ]));
+});
+```
+
+---
+
+## Webhook statuses and invalid tokens
+
+You receive the notification status in your [webhook](/guides/webhooks) with `gateway: push`:
+
+| `result` | When it arrives |
+| --- | --- |
+| `sent` | The push service accepted the notification for at least one device. |
+| `failed` | The notification could not be handed over. The reason from the push service is in `result_info`. |
+| `delivered`, `seen`, `clicked` | When your app reports them through `POST /push/status`. |
+| `rejected` | The message was not sent at all. With `[302] Invalid number`, the recipient has no push token or the sender in `sender` is not registered. |
+
+Tokens that the push service rejects as no longer valid (the app was uninstalled, the subscription expired) are reported by the webhook in the `push.invalid_devices` field. Remove them from your backend.
+
+```json Webhook with an invalid token
+[
+  {
+    "request_id": "bc36f3d1-d284-463a-921b-a3560c154649",
+    "message_id": "e27ff0ac-87b5-4e1d-b644-5fc6029e2a11",
+    "gateway": "push",
+    "timestamp": 1700000000,
+    "type": "outgoing",
+    "to": { "phone_number": "420777123456" },
+    "result": "sent",
+    "push": {
+      "sender": "com.example.app",
+      "price_czk": 0.1,
+      "price_eur": 0.004,
+      "count": 1,
+      "invalid_devices": [
+        {
+          "platform": "apns",
+          "token": "740f4707bebcf74f9b7c25d48e3358945f6aa01da5ddb387462c7eaf61bb78ad"
+        }
+      ]
+    }
+  }
+]
+```
+
+---
+
+## TTL and moving to the next channel
+
+The `ttl` field sets the notification's validity in minutes. The notification gets the same expiry at FCM, APNs and the Web Push service. When the TTL expires, `ttl_condition` is evaluated:
+
+| `ttl_condition` | When the next flow step is used |
+| --- | --- |
+| `sent` (default) | Only when the notification could not be handed to any push service. |
+| `delivered` | When the app doesn't report `delivered`, `read` or `clicked` before the TTL expires. |
+| `seen` | When the app doesn't report `read` or `clicked` before the TTL expires. |
+
+<Tip>
+  The `delivered` and `seen` conditions work only when your app reports the status through `POST /push/status`. Without reporting, the fallback SMS would always go out when the TTL expires.
+</Tip>
+
+To combine channels in one message, see the [Message flow](/concepts/message-flow) concept.
+
+---
+
+## Billing
+
+Push notifications are billed per message, not per SMS part. The number of the recipient's devices that get the notification doesn't change the price.
+
+You can order a plan for the `push` channel, for example `plan_push_0_1000`. The fee buys a given number of messages for every billing period, and those are not charged when sent. Messages beyond that number are charged from your credit at the regular price list price. `GET /v1/credit/services` returns the available plans and you order them with `POST /v1/credit/order` in the [REST API](/api-reference/rest/overview).
+
+---
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Messenger and Instagram" icon="comments" href="/guides/send-messenger">
+    Reply to users on Facebook Messenger and receive messages from Instagram.
+  </Card>
+
+  <Card title="Webhooks" icon="webhook" href="/guides/webhooks">
+    Receive notification statuses and invalid tokens on your server.
+  </Card>
+
+  <Card title="Message flow" icon="timeline" href="/concepts/message-flow">
+    Learn how moving between channels and the `ttl_condition` condition work.
+  </Card>
+
+  <Card title="Message billing" icon="coins" href="/concepts/message-billing">
+    See how messages are billed on each channel.
+  </Card>
+</CardGroup>

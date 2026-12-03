@@ -12,6 +12,10 @@ You set the destination either per message (via the `callback` field) or at the 
   Webhook payloads are always arrays. Even a single-event delivery is wrapped in `[...]`, and SmsManager may batch multiple events into one POST. Make sure your handler loops over each item in the array, and always return `HTTP 200` to acknowledge receipt.
 </Tip>
 
+<Note>
+  Every request carries an `X-Request-Id` header with the delivery identifier. If your API key has a signing secret, the request also carries an `X-Request-Signature` header: the HMAC-SHA256 of the raw request body keyed with `callback_secret`, written as 64 lowercase hexadecimal characters. For how to compute and verify it, see [Webhook delivery](/concepts/webhook-delivery#request-signature-x-request-signature).
+</Note>
+
 ## Field reference
 
 <ResponseField name="request_id" type="string">
@@ -27,7 +31,7 @@ You set the destination either per message (via the `callback` field) or at the 
 </ResponseField>
 
 <ResponseField name="gateway" type="string">
-  The channel that delivered (or attempted to deliver) the message. One of: `sms`, `viber`, `whatsapp_text`, `whatsapp_template`, `rcs`.
+  The channel that delivered (or attempted to deliver) the message. One of: `sms`, `viber`, `whatsapp_text`, `whatsapp_template`, `rcs`, `push` (push notifications), `fbm` (Facebook Messenger).
 </ResponseField>
 
 <ResponseField name="timestamp" type="integer">
@@ -66,14 +70,17 @@ You set the destination either per message (via the `callback` field) or at the 
   | `sending` | The message is being transmitted to the carrier. |
   | `sent` | The message has been accepted by the carrier. |
   | `delivered` | The carrier confirmed delivery to the recipient's device. |
-  | `seen` | The recipient opened the message (Viber / WhatsApp only). |
+  | `seen` | The recipient opened the message (Viber, WhatsApp, RCS, and push notifications). |
+  | `clicked` | The recipient tapped the push notification. |
   | `undelivered` | Delivery failed after the message was sent. |
   | `rejected` | The message was rejected before sending (e.g. invalid number, insufficient credit). |
   | `failed` | An unexpected error occurred. |
+
+  For push notifications, `delivered`, `seen`, and `clicked` are sent only when your app reports them through `POST /push/status`. Facebook Messenger reports `sent`, `delivered`, and `failed`. It doesn't report that a message was read.
 </ResponseField>
 
 <ResponseField name="result_info" type="string">
-  Optional — the field can be missing or empty. Additional detail about the result in the format `[code] Description`. SmsManager fills it in for rejected messages, for example `"[307] Insufficient credit"`. It can also carry an error from the channel provider, for example `"[131042] There was an error related to your payment method"`. For the full list of values, see [Errors](/reference/errors).
+  Optional — the field can be missing or empty. Additional detail about the result, usually in the format `[code] Description`. For `rejected`, SmsManager fills it in, for example `"[307] Insufficient credit"`. For `failed`, it carries an error description only for WhatsApp, Facebook Messenger, and push notifications, for example `"[131042] There was an error related to your payment method"`. It's the error reported for your own account with the channel provider. A flow step whose TTL expired has the value `"TTL expired"`. For SMS, Viber, and RCS, `result_info` isn't sent with `failed`. For the other results, it isn't sent at all. For the full list of values, see [Errors](/reference/errors).
 </ResponseField>
 
 <ResponseField name="sms" type="object">
@@ -111,15 +118,49 @@ You set the destination either per message (via the `callback` field) or at the 
 </ResponseField>
 
 <ResponseField name="viber" type="object">
-  Present when `gateway` is `viber`. Contains the same sub-fields as the `sms` object: `sender`, `country`, `operator`, `price_czk`, `price_eur`, `count`.
+  Present when `gateway` is `viber`. Contains the sub-fields `sender`, `country`, `operator`, `price_czk`, `price_eur`, and `count` (always `1`).
 </ResponseField>
 
 <ResponseField name="whatsapp_template" type="object">
-  Present when `gateway` is `whatsapp_template`. Contains the same sub-fields as the `sms` object: `sender`, `country`, `operator`, `price_czk`, `price_eur`, `count`.
+  Present when `gateway` is `whatsapp_template`. Contains the same sub-fields as the `viber` object.
 </ResponseField>
 
-<ResponseField name="whatsapp_body" type="object">
-  Present when `gateway` is `whatsapp_text`. Contains the same sub-fields as the `sms` object: `sender`, `country`, `operator`, `price_czk`, `price_eur`, `count`.
+<ResponseField name="whatsapp_text" type="object">
+  Present when `gateway` is `whatsapp_text`. Contains the same sub-fields as the `viber` object.
+</ResponseField>
+
+<ResponseField name="rcs" type="object">
+  Present when `gateway` is `rcs`. Contains the same sub-fields as the `viber` object.
+</ResponseField>
+
+<ResponseField name="fbm" type="object">
+  Present when `gateway` is `fbm`. Contains `sender` (the ID of the Facebook page the message was sent from), `price_czk`, `price_eur`, and `count` (always `1`).
+</ResponseField>
+
+<ResponseField name="push" type="object">
+  Present when `gateway` is `push`.
+
+  <Expandable title="push fields">
+    <ResponseField name="sender" type="string">
+      The push sender (app) the notification was sent from.
+    </ResponseField>
+
+    <ResponseField name="price_czk" type="number">
+      Price of this message in Czech Koruna (CZK).
+    </ResponseField>
+
+    <ResponseField name="price_eur" type="number">
+      Price of this message in Euro (EUR).
+    </ResponseField>
+
+    <ResponseField name="count" type="integer">
+      Number of billed messages, always `1`.
+    </ResponseField>
+
+    <ResponseField name="invalid_devices" type="object[]">
+      Push tokens that the push service rejected as no longer valid, for example after the app was uninstalled or the subscription expired. Remove them from your backend. The field is sent only when there are such tokens. Each item contains `platform` (`fcm`, `apns`, or `webpush`) and `token`.
+    </ResponseField>
+  </Expandable>
 </ResponseField>
 
 ## Example payload
@@ -139,7 +180,6 @@ You set the destination either per message (via the `callback` field) or at the 
       "phone_number": "420777123456"
     },
     "result": "delivered",
-    "result_info": "[0] Delivered",
     "sms": {
       "gateway": "high",
       "sender": "MySender",
@@ -148,6 +188,36 @@ You set the destination either per message (via the `callback` field) or at the 
       "price_czk": 0.85,
       "price_eur": 0.034,
       "count": 1
+    }
+  }
+]
+```
+
+A push notification with a token that the push service rejected as invalid:
+
+```json
+[
+  {
+    "request_id": "bc36f3d1-d284-463a-921b-a3560c154649",
+    "message_id": "e27ff0ac-87b5-4e1d-b644-5fc6029e2a11",
+    "gateway": "push",
+    "timestamp": 1700000000,
+    "type": "outgoing",
+    "to": {
+      "phone_number": "420777123456"
+    },
+    "result": "sent",
+    "push": {
+      "sender": "com.example.app",
+      "price_czk": 0.1,
+      "price_eur": 0.004,
+      "count": 1,
+      "invalid_devices": [
+        {
+          "platform": "apns",
+          "token": "740f4707bebcf74f9b7c25d48e3358945f6aa01da5ddb387462c7eaf61bb78ad"
+        }
+      ]
     }
   }
 ]

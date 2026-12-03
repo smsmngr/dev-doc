@@ -1,10 +1,10 @@
 ---
 title: "REST API — Account and Message Management Reference"
 sidebarTitle: "Overview"
-description: "SmsManager REST API for account management: manage API keys and child keys, handle credit and billing, track message status, read your inbox, maintain blacklist and opt-out lists, validate messages without sending, and run bulk messaging."
+description: "SmsManager REST API for account management: manage API keys and child keys, handle credit and billing, track message status, read your inbox, maintain blacklist and opt-out lists, validate messages without sending, run bulk messaging, and set up push notifications, Facebook Messenger and Instagram."
 ---
 
-The SmsManager REST API is a separate API from the JSON API v2 (the sending API). While the JSON API v2 handles outbound message delivery, the REST API covers everything around your account. You can create and manage API keys (including child keys), work with credit — browse the service catalog and price list, look up your price for a specific destination, set low-credit alerts, and order, list or cancel paid services — and handle billing, from your billing contact and invoices (including PDF downloads) to bank-transfer top-ups. It also lets you track message status and sending statistics, read inbound messages in your inbox, maintain your blacklist and opt-out lists, validate messages without sending, run bulk and high-volume messaging, and register push devices and recipients.
+The SmsManager REST API is a separate API from the JSON API v2 (the sending API). While the JSON API v2 handles outbound message delivery, the REST API covers everything around your account. You can create and manage API keys (including child keys), work with credit — browse credit movements, the service catalog and price list, look up your price for a specific destination, set low-credit alerts, transfer credit between the parent and a child key, and order, list or cancel paid services — and handle billing, from your billing contact and invoices (including PDF downloads) to bank-transfer top-ups. It also lets you track message status and sending statistics, read inbound messages in your inbox, maintain your blacklist and opt-out lists, validate messages without sending, and run bulk and high-volume messaging. The REST API is also where you upload push notification credentials and register Facebook pages and Instagram accounts.
 
 ## Base URL
 
@@ -33,7 +33,7 @@ You can find and manage your API keys on the [Developers](https://app.smsmanager
 | `GET` | `/apikey/me` | Get current API key info |
 | `POST` | `/apikey/add` | Create a child API key |
 | `POST` | `/apikey/update` | Update an API key (incl. child keys) |
-| `GET` | `/apikey/list` | List child API keys |
+| `GET` | `/apikey/list` | List child API keys (`show=detail` also returns their settings) |
 | `POST` | `/apikey/change` | Change a child API key (deprecated — use `/apikey/update` with the `apikey` field) |
 
 ### Credit
@@ -43,14 +43,19 @@ To order a sender or a phone number and manage your orders, see the [Ordering se
 | Method | Endpoint | Description |
 | --- | --- | --- |
 | `GET` | `/credit` | Get credit balance |
+| `GET` | `/credit/movements` | List credit movements |
 | `GET` | `/credit/services` | Get service catalog |
 | `GET` | `/credit/prices` | Get price list |
 | `POST` | `/credit/price` | Get price for a destination |
 | `GET` | `/credit/notify` | Get low-credit notification settings |
 | `POST` | `/credit/notify` | Set low-credit notification |
+| `GET` | `/credit/recurring` | Get automatic top-up settings |
+| `POST` | `/credit/recurring` | Turn off automatic top-up |
 | `GET` | `/credit/orders` | List ordered services |
 | `POST` | `/credit/order` | Order a paid service |
 | `POST` | `/credit/cancel` | Cancel a paid service |
+| `POST` | `/credit/transfer` | Transfer credit between the parent and a child key |
+| `GET` | `/credit/transfers` | List credit transfers |
 
 ### Billing
 
@@ -83,10 +88,10 @@ To track message status, sending statistics and inbound messages, see the [Messa
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| `GET` | `/blacklist` | Download blacklist |
+| `GET` | `/blacklist` | Download blacklist or get its size (`show=preview`) |
 | `POST` | `/blacklist` | Add numbers to blacklist |
 | `DELETE` | `/blacklist` | Remove numbers from blacklist |
-| `GET` | `/optout` | Download opt-out list |
+| `GET` | `/optout` | Download opt-out list or get its size (`show=preview`) |
 | `POST` | `/optout` | Add numbers to opt-out list |
 | `DELETE` | `/optout` | Remove numbers from opt-out list |
 
@@ -102,14 +107,21 @@ To check the structure of one message or an array of up to 10 messages before yo
 | `POST` | `/messaging/validate` | Validate messages without sending |
 | `POST` | `/messaging/cancel` | Cancel a scheduled message or bulk upload |
 
-### Devices & recipients
+### Push, Messenger & Instagram
 
-These endpoints register devices for push notifications, and message recipients with their phone number and push tokens.
+These endpoints set up the channels that send from your own account with the provider. For the `push` channel, you upload your app's credentials (FCM, APNs, Web Push). For the `fbm` channel, you register a Facebook page. Registering an Instagram account starts delivering its direct messages to you. See the [Sending push notifications](/guides/send-push) and [Facebook Messenger and Instagram](/guides/send-messenger) guides for the end-to-end workflow.
 
 | Method | Endpoint | Description |
 | --- | --- | --- |
-| `POST` | `/push/device` | Register push device |
-| `POST` | `/recipient/register` | Register recipient |
+| `GET` | `/push/credentials` | Get push notification credentials |
+| `POST` | `/push/credentials` | Upload push notification credentials |
+| `DELETE` | `/push/credentials` | Delete push notification credentials |
+| `GET` | `/messenger/credentials` | Get Facebook Messenger pages |
+| `POST` | `/messenger/credentials` | Register a Facebook page |
+| `DELETE` | `/messenger/credentials` | Unregister a Facebook page |
+| `GET` | `/instagram/credentials` | Get Instagram accounts |
+| `POST` | `/instagram/credentials` | Register an Instagram account |
+| `DELETE` | `/instagram/credentials` | Unregister an Instagram account |
 
 ## For AI agents
 

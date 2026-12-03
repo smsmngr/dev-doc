@@ -4,11 +4,15 @@ SmsManager pushes webhook events to your server as HTTP POST requests whenever a
   Webhook payloads are always arrays. Even a single-event delivery is wrapped in `[...]`. Make sure your handler loops over each item in the array.
 </Tip>
 
+<Note>
+  Every request carries an `X-Request-Id` header with the delivery identifier. If your API key has a signing secret, the request also carries an `X-Request-Signature` header: the HMAC-SHA256 of the raw request body keyed with `callback_secret`, written as 64 lowercase hexadecimal characters. For how to compute and verify it, see [Webhook delivery](/concepts/webhook-delivery#request-signature-x-request-signature).
+</Note>
+
 ## Webhook events summary
 
 | Event name | Trigger | Description |
 | --- | --- | --- |
-| `sentMessage` | Outbound message status changes | Delivery confirmations for SMS, Viber, WhatsApp, and RCS. You typically receive a `sent` status first, followed by a final status such as `delivered` or `undelivered`. |
+| `sentMessage` | Outbound message status changes | Delivery confirmations for SMS, Viber, WhatsApp, RCS, push notifications, and Facebook Messenger. You typically receive a `sent` status first, followed by a final status such as `delivered` or `undelivered`. |
 | `incomingReplyMessage` | A recipient replies to one of your messages | The reply is correlated to your original message via `request_id`, `message_id`, and `payload`. |
 | `incomingMessage` | An unsolicited inbound message arrives | A new message received on one of your numbers that is not linked to any outbound message. |
 
@@ -33,7 +37,7 @@ SmsManager sends a `sentMessage` event whenever the status of an outbound messag
 </ResponseField>
 
 <ResponseField name="gateway" type="string">
-  The channel that delivered (or attempted to deliver) the message. One of: `sms`, `viber`, `whatsapp_text`, `whatsapp_template`, `rcs`.
+  The channel that delivered (or attempted to deliver) the message. One of: `sms`, `viber`, `whatsapp_text`, `whatsapp_template`, `rcs`, `push` (push notifications), `fbm` (Facebook Messenger).
 </ResponseField>
 
 <ResponseField name="timestamp" type="integer">
@@ -72,14 +76,17 @@ SmsManager sends a `sentMessage` event whenever the status of an outbound messag
   | `sending` | The message is being transmitted to the carrier. |
   | `sent` | The message has been accepted by the carrier. |
   | `delivered` | The carrier confirmed delivery to the recipient's device. |
-  | `seen` | The recipient opened the message (Viber / WhatsApp only). |
+  | `seen` | The recipient opened the message (Viber, WhatsApp, RCS, and push notifications). |
+  | `clicked` | The recipient tapped the push notification. |
   | `undelivered` | Delivery failed after the message was sent. |
   | `rejected` | The message was rejected before sending (e.g. invalid number, insufficient credit). |
   | `failed` | An unexpected error occurred. |
+
+  For push notifications, `delivered`, `seen`, and `clicked` are sent only when your app reports them through `POST /push/status`. Facebook Messenger reports `sent`, `delivered`, and `failed`. It doesn't report that a message was read.
 </ResponseField>
 
 <ResponseField name="result_info" type="string">
-  Optional — the field can be missing or empty. Additional detail about the result in the format `[code] Description`. SmsManager fills it in for rejected messages, for example `"[307] Insufficient credit"`. It can also carry an error from the channel provider, for example `"[131042] There was an error related to your payment method"`. For the full list of values, see [Errors](/reference/errors).
+  Optional — the field can be missing or empty. Additional detail about the result, usually in the format `[code] Description`. For `rejected`, SmsManager fills it in, for example `"[307] Insufficient credit"`. For `failed`, it carries an error description only for WhatsApp, Facebook Messenger, and push notifications, for example `"[131042] There was an error related to your payment method"`. It's the error reported for your own account with the channel provider. A flow step whose TTL expired has the value `"TTL expired"`. For SMS, Viber, and RCS, `result_info` isn't sent with `failed`. For the other results, it isn't sent at all. For the full list of values, see [Errors](/reference/errors).
 </ResponseField>
 
 <ResponseField name="sms" type="object">
@@ -117,15 +124,49 @@ SmsManager sends a `sentMessage` event whenever the status of an outbound messag
 </ResponseField>
 
 <ResponseField name="viber" type="object">
-  Present when `gateway` is `viber`. Contains the same sub-fields as the `sms` object: `sender`, `country`, `operator`, `price_czk`, `price_eur`, `count`.
+  Present when `gateway` is `viber`. Contains the sub-fields `sender`, `country`, `operator`, `price_czk`, `price_eur`, and `count` (always `1`).
 </ResponseField>
 
 <ResponseField name="whatsapp_template" type="object">
-  Present when `gateway` is `whatsapp_template`. Contains the same sub-fields as the `sms` object: `sender`, `country`, `operator`, `price_czk`, `price_eur`, `count`.
+  Present when `gateway` is `whatsapp_template`. Contains the same sub-fields as the `viber` object.
 </ResponseField>
 
-<ResponseField name="whatsapp_body" type="object">
-  Present when `gateway` is `whatsapp_text`. Contains the same sub-fields as the `sms` object: `sender`, `country`, `operator`, `price_czk`, `price_eur`, `count`.
+<ResponseField name="whatsapp_text" type="object">
+  Present when `gateway` is `whatsapp_text`. Contains the same sub-fields as the `viber` object.
+</ResponseField>
+
+<ResponseField name="rcs" type="object">
+  Present when `gateway` is `rcs`. Contains the same sub-fields as the `viber` object.
+</ResponseField>
+
+<ResponseField name="fbm" type="object">
+  Present when `gateway` is `fbm`. Contains `sender` (the ID of the Facebook page the message was sent from), `price_czk`, `price_eur`, and `count` (always `1`).
+</ResponseField>
+
+<ResponseField name="push" type="object">
+  Present when `gateway` is `push`.
+
+  <Expandable title="push fields">
+    <ResponseField name="sender" type="string">
+      The push sender (app) the notification was sent from.
+    </ResponseField>
+
+    <ResponseField name="price_czk" type="number">
+      Price of this message in Czech Koruna (CZK).
+    </ResponseField>
+
+    <ResponseField name="price_eur" type="number">
+      Price of this message in Euro (EUR).
+    </ResponseField>
+
+    <ResponseField name="count" type="integer">
+      Number of billed messages, always `1`.
+    </ResponseField>
+
+    <ResponseField name="invalid_devices" type="object[]">
+      Push tokens that the push service rejected as no longer valid, for example after the app was uninstalled or the subscription expired. Remove them from your backend. The field is sent only when there are such tokens. Each item contains `platform` (`fcm`, `apns`, or `webpush`) and `token`.
+    </ResponseField>
+  </Expandable>
 </ResponseField>
 
 ### Example payload
@@ -158,6 +199,36 @@ SmsManager sends a `sentMessage` event whenever the status of an outbound messag
 ]
 ```
 
+A push notification with a token that the push service rejected as invalid:
+
+```json
+[
+  {
+    "request_id": "bc36f3d1-d284-463a-921b-a3560c154649",
+    "message_id": "e27ff0ac-87b5-4e1d-b644-5fc6029e2a11",
+    "gateway": "push",
+    "timestamp": 1700000000,
+    "type": "outgoing",
+    "to": {
+      "phone_number": "420777123456"
+    },
+    "result": "sent",
+    "push": {
+      "sender": "com.example.app",
+      "price_czk": 0.1,
+      "price_eur": 0.004,
+      "count": 1,
+      "invalid_devices": [
+        {
+          "platform": "apns",
+          "token": "740f4707bebcf74f9b7c25d48e3358945f6aa01da5ddb387462c7eaf61bb78ad"
+        }
+      ]
+    }
+  }
+]
+```
+
 ---
 
 ## incomingReplyMessage event
@@ -185,7 +256,7 @@ SmsManager sends an `incomingReplyMessage` event when a recipient replies direct
 </ResponseField>
 
 <ResponseField name="gateway" type="string">
-  The channel on which the reply arrived. One of: `sms`, `viber`, `whatsapp`, `rcs`. Note: for WhatsApp, the gateway value is always `whatsapp` — it is not split into `whatsapp_text` or `whatsapp_template` for incoming messages.
+  The channel on which the reply arrived. One of: `sms`, `viber`, `whatsapp`, `rcs`, `fbm`, `instagram`. Note: for WhatsApp, the gateway value is always `whatsapp` — it is not split into `whatsapp_text` or `whatsapp_template` for incoming messages.
 </ResponseField>
 
 <ResponseField name="timestamp" type="integer">
@@ -197,13 +268,13 @@ SmsManager sends an `incomingReplyMessage` event when a recipient replies direct
 </ResponseField>
 
 <ResponseField name="sender" type="string">
-  The phone number of the person who replied. In some countries, alphanumeric senders are not fully supported.
+  The phone number of the person who replied. In some countries, alphanumeric senders are not fully supported. For `fbm` and `instagram`, this is the user ID.
 
   Example: `"420777123456"`
 </ResponseField>
 
 <ResponseField name="recipient" type="string">
-  The number or sender ID that received the reply (your virtual number or sender name).
+  The number or sender ID that received the reply (your virtual number or sender name). For `fbm`, this is your Facebook page ID; for `instagram`, your Instagram account ID.
 
   Example: `"420777654321"`
 </ResponseField>
@@ -216,6 +287,14 @@ SmsManager sends an `incomingReplyMessage` event when a recipient replies direct
 
 <ResponseField name="media" type="object">
   Optional. The attachment of the reply, such as an image, a document, or a shared location. It's sent only when the message contains media. For the fields, see [media object](#media-object).
+</ResponseField>
+
+<ResponseField name="fbm" type="object">
+  Only when `gateway` is `fbm`. The detail of a Facebook Messenger message. For the fields, see [fbm and instagram objects](#fbm-and-instagram-objects).
+</ResponseField>
+
+<ResponseField name="instagram" type="object">
+  Only when `gateway` is `instagram`. The detail of an Instagram message. For the fields, see [fbm and instagram objects](#fbm-and-instagram-objects).
 </ResponseField>
 
 ### Example payload
@@ -247,7 +326,7 @@ SmsManager sends an `incomingMessage` event when a new inbound message arrives o
 ### Field reference
 
 <ResponseField name="gateway" type="string">
-  The channel on which the message arrived. One of: `sms`, `viber`, `whatsapp`, `rcs`.
+  The channel on which the message arrived. One of: `sms`, `viber`, `whatsapp`, `rcs`, `fbm`, `instagram`.
 </ResponseField>
 
 <ResponseField name="timestamp" type="integer">
@@ -259,13 +338,13 @@ SmsManager sends an `incomingMessage` event when a new inbound message arrives o
 </ResponseField>
 
 <ResponseField name="sender" type="string">
-  The phone number of the person who sent the message.
+  The phone number of the person who sent the message. For `fbm` and `instagram`, this is the user ID.
 
   Example: `"420777123456"`
 </ResponseField>
 
 <ResponseField name="recipient" type="string">
-  Your number or sender ID that received the message.
+  Your number or sender ID that received the message. For `fbm`, this is your Facebook page ID; for `instagram`, your Instagram account ID.
 
   Example: `"420777654321"`
 </ResponseField>
@@ -276,6 +355,14 @@ SmsManager sends an `incomingMessage` event when a new inbound message arrives o
 
 <ResponseField name="media" type="object">
   Optional. The attachment of the message, such as an image, a document, or a shared location. It's sent only when the message contains media. For the fields, see [media object](#media-object).
+</ResponseField>
+
+<ResponseField name="fbm" type="object">
+  Only when `gateway` is `fbm`. The detail of a Facebook Messenger message. For the fields, see [fbm and instagram objects](#fbm-and-instagram-objects).
+</ResponseField>
+
+<ResponseField name="instagram" type="object">
+  Only when `gateway` is `instagram`. The detail of an Instagram message. For the fields, see [fbm and instagram objects](#fbm-and-instagram-objects).
 </ResponseField>
 
 ### Example payload
@@ -297,7 +384,7 @@ SmsManager sends an `incomingMessage` event when a new inbound message arrives o
 
 ## media object
 
-The `incomingReplyMessage` and `incomingMessage` events include a `media` object when an incoming WhatsApp or RCS message carries an attachment. It can be an image, video, audio, document, sticker, shared location, or contact cards. For files, SmsManager stores the attachment at a persistent public URL in the `url` field. If the file can't be stored, `url` is missing and the `error` field is set instead. The other metadata is still delivered.
+The `incomingReplyMessage` and `incomingMessage` events include a `media` object when an incoming WhatsApp, RCS, Messenger, or Instagram message carries an attachment. It can be an image, video, audio, document, sticker, shared location, or contact cards. For files, SmsManager stores the attachment at a persistent public URL in the `url` field. If the file can't be stored, `url` is missing and the `error` field is set instead. The other metadata is still delivered.
 
 ### Field reference
 
@@ -399,6 +486,106 @@ The `incomingReplyMessage` and `incomingMessage` events include a `media` object
 
 ---
 
+## fbm and instagram objects
+
+An incoming event from Facebook Messenger (`gateway: fbm`) carries an `fbm` object, and an event from Instagram (`gateway: instagram`) carries an `instagram` object. Both have the same structure. For a plain text message, the object is empty. In these events, the `sender` field holds the user ID (PSID for Messenger, IGSID for Instagram), and the `recipient` field holds the ID of your Facebook page or your Instagram account.
+
+### Field reference
+
+<ResponseField name="reply" type="string">
+  The kind of interaction. One of: `quick_reply` (a quick reply tap), `postback` (a button tap), `reaction` (a reaction to a message).
+</ResponseField>
+
+<ResponseField name="button" type="object">
+  The tapped button.
+
+  <Expandable title="button fields">
+    <ResponseField name="payload" type="string">
+      The button's `payload` value.
+    </ResponseField>
+
+    <ResponseField name="text" type="string">
+      The quick reply text. `quick_reply` only.
+    </ResponseField>
+
+    <ResponseField name="title" type="string">
+      The button label. `postback` only.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="reaction" type="object">
+  The reaction to a message.
+
+  <Expandable title="reaction fields">
+    <ResponseField name="message_id" type="string">
+      The ID of the message the user reacted to.
+    </ResponseField>
+
+    <ResponseField name="emoji" type="string">
+      The reaction emoji.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="context_message_id" type="string">
+  The ID of the message the user is replying to.
+</ResponseField>
+
+<ResponseField name="reply_to_story" type="object">
+  The Instagram story the user is replying to. Contains `id` and `url`.
+</ResponseField>
+
+<ResponseField name="attachments" type="object[]">
+  All attachments of the message, if it has more than one. The first one is also in the `media` object.
+</ResponseField>
+
+<ResponseField name="unsupported_type" type="string">
+  An attachment type SmsManager doesn't support, for example `share`, `story_mention`, `ig_reel`, or `fallback`.
+</ResponseField>
+
+### Example payloads
+
+A text message from Messenger:
+
+```json
+[
+  {
+    "gateway": "fbm",
+    "timestamp": 1700000000,
+    "type": "incoming",
+    "sender": "6789012345678901",
+    "recipient": "104123456789012",
+    "body": "Hello, do you have size M in stock?",
+    "fbm": {}
+  }
+]
+```
+
+A quick reply tap on Instagram:
+
+```json
+[
+  {
+    "gateway": "instagram",
+    "timestamp": 1700000000,
+    "type": "incoming",
+    "sender": "5550001112223334",
+    "recipient": "17841400000000001",
+    "body": "M",
+    "instagram": {
+      "reply": "quick_reply",
+      "button": {
+        "payload": "SIZE_M",
+        "text": "M"
+      }
+    }
+  }
+]
+```
+
+---
+
 ## Configuring webhook URLs
 
 You can set a webhook URL at two levels:
@@ -429,6 +616,8 @@ curl -X POST https://rest-api.smsmngr.com/v1/apikey/update \
     "default_callback_url": "https://example.com/webhooks/sms-default"
   }'
 ```
+
+When you save `default_callback_url`, SmsManager sends a verification request to the address — an unsigned `POST` with the body `[]` — and saves the URL only if it gets a `2xx` response. Saving a new URL also creates a signing secret, see [Webhook delivery](/concepts/webhook-delivery#setting-the-signing-secret-callback_secret).
 
 <Note>
   Always respond with `HTTP 200` when you receive a webhook event. If your server returns an error status or is unreachable, SmsManager may retry the delivery. Returning `200` quickly (before performing any slow processing) keeps your webhook endpoint reliable.

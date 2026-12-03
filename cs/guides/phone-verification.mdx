@@ -75,7 +75,7 @@ Všechny požadavky kromě `POST /v1/verify-proof` vyžadují hlavičku `X-API-K
     }
     ```
 
-    Zkontrolujte pole `verified`. Pokud `true`, telefonní číslo je potvrzeno a můžete pokračovat. Pokud `false`, kód byl špatný — viz [Zpracování chyb](#zpracovani-chyb) níže.
+    Zkontrolujte pole `verified`. Pokud `true`, telefonní číslo je potvrzeno a můžete pokračovat. Pokud `false`, kód byl špatný — viz [Zpracování chyb](#zpracování-chyb) níže.
   </Step>
   <Step title="Použití výsledku ve vaší aplikaci">
     Jakmile `verified: true`, označte telefonní číslo ve vaší databázi jako potvrzené a pokračujte ve svém aplikačním toku — vytvoření účtu, odemknutí funkce, dokončení transakce a tak dále. Pokud má váš účet nakonfigurován `verificationSecret`, uložte také pole `proof` pro offline ověření (viz níže).

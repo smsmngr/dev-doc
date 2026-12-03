@@ -1,0 +1,354 @@
+---
+title: "Facebook Messenger a Instagram"
+sidebarTitle: "Messenger a Instagram"
+description: "Zaregistrujte svou facebookovou stránku, odpovídejte uživatelům na Facebook Messengeru přes kanál fbm v JSON API v2 se záložní SMS a přijímejte přímé zprávy z Instagramu do svého webhooku."
+---
+
+Kanál `fbm` posílá zprávy uživatelům Facebook Messengeru z vaší facebookové stránky. Stránka může uživateli napsat až poté, co jí uživatel napsal jako první. Zprávy uživatelů dostáváte do svého webhooku, do inboxu a do chatu. Stejným způsobem můžete přijímat i přímé zprávy (Direct) svého účtu Instagramu.
+
+<Note>
+  Do Instagramu zatím zprávy posílat nelze. Instagram podporujeme jen pro příjem zpráv.
+</Note>
+
+## Předpoklady
+
+- Facebooková stránka, kterou spravujete.
+- API klíč SmsManager. Stránku registruje klíč se scope `full` nebo `rest-api`.
+- Výchozí webhook URL API klíče (`default_callback_url`), na kterou chodí příchozí zprávy. Nastavení popisuje návod [Webhooky](/guides/webhooks).
+- Základní URL pro odesílání: `https://api.smsmngr.com/v2`
+- Základní URL pro správu účtu: `https://rest-api.smsmngr.com/v1`
+- Hlavička autentizace: `x-api-key: YOUR_API_KEY`
+
+---
+
+<Steps>
+  <Step title="Zaregistrujte stránku">
+    Stránku zaregistrujte jednou — podobně jako telefonní číslo WhatsAppu. Nejjednodušší je připojit ji v aplikaci SmsManager: otevřete **Odesílatelé** → **Nový odesílatel** → **Facebook Messenger** a přihlaste se přes Facebook.
+
+    Přes API stránku zaregistrujete voláním `POST /v1/messenger/credentials`. Pošlete `page_id` a dlouhodobý page access token v poli `access_token`. Místo něj můžete poslat `user_access_token` z Facebook Login.
+
+    ```bash cURL
+    curl -X POST https://rest-api.smsmngr.com/v1/messenger/credentials \
+      -H "x-api-key: YOUR_API_KEY" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "page_id": "104123456789012",
+        "access_token": "YOUR_PAGE_ACCESS_TOKEN"
+      }'
+    ```
+
+    ```json Odpověď
+    {
+      "success": true,
+      "page": {
+        "page_id": "104123456789012",
+        "name": "Example Shop",
+        "webhooks_subscribed": true
+      }
+    }
+    ```
+
+    Ověříme, že token patří právě této stránce. Stránku pak přidáme mezi vaše odesílatele pro `fbm` a nasdílíme ji podřízeným klíčům, které sdílejí odesílatele. Pro odesílání se nová stránka projeví zhruba do 10 minut.
+
+    <Note>
+      Hodnota `webhooks_subscribed: true` znamená, že se naše aplikace Meta přihlásila k webhookům stránky. Díky tomu chodí zprávy uživatelů do vašeho webhooku a hlásí se doručení. Odesílat lze i bez toho.
+    </Note>
+  </Step>
+  <Step title="Získejte PSID uživatele">
+    Uživatele Messengeru adresujete jeho page-scoped ID (PSID). Získáte ho ze zprávy, kterou uživatel vaší stránce napíše. Zpráva přijde do webhooku příchozích zpráv s `gateway: fbm`: PSID je v poli `sender` a ID vaší stránky v poli `recipient`.
+
+    ```json Příchozí zpráva z Messengeru
+    [
+      {
+        "gateway": "fbm",
+        "timestamp": 1700000000,
+        "type": "incoming",
+        "sender": "6789012345678901",
+        "recipient": "104123456789012",
+        "body": "Dobrý den, máte skladem velikost M?",
+        "fbm": {}
+      }
+    ]
+    ```
+
+    PSID si uložte ve svém backendu spolu se stránkou. PSID patří k jedné stránce — tentýž uživatel má na jiné stránce jiné PSID.
+  </Step>
+  <Step title="Odešlete zprávu">
+    Odešlete zprávu s krokem `fbm` ve `flow`. Do `sender` kroku dejte ID stránky a do `to` hodnotu `fbm_psid`.
+
+    ```json Tělo požadavku
+    {
+      "to": [
+        { "fbm_psid": "6789012345678901" }
+      ],
+      "flow": [
+        {
+          "fbm": {
+            "sender": "104123456789012",
+            "body": "Vaše objednávka ORD-1001 byla odeslána."
+          }
+        }
+      ]
+    }
+    ```
+
+    ```bash cURL
+    curl -X POST https://api.smsmngr.com/v2/message \
+      -H "x-api-key: YOUR_API_KEY" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "to": [
+          { "fbm_psid": "6789012345678901" }
+        ],
+        "flow": [
+          {
+            "fbm": {
+              "sender": "104123456789012",
+              "body": "Vaše objednávka ORD-1001 byla odeslána."
+            }
+          }
+        ]
+      }'
+    ```
+
+    Stránka v `sender` musí být zaregistrovaná. Zprávu z nezaregistrované stránky zamítneme.
+  </Step>
+  <Step title="Přidejte záložní SMS">
+    Za krok `fbm` přidejte krok `sms` a do `to` doplňte `phone_number`. V kroku `fbm` nastavte `ttl` (v minutách).
+
+    ```json Tělo požadavku
+    {
+      "to": [
+        {
+          "fbm_psid": "6789012345678901",
+          "phone_number": "420777123456"
+        }
+      ],
+      "flow": [
+        {
+          "fbm": {
+            "sender": "104123456789012",
+            "body": "Vaše objednávka ORD-1001 byla odeslána.",
+            "tag": "POST_PURCHASE_UPDATE",
+            "image": "https://example.com/parcel.jpg",
+            "quick_replies": [
+              "Sledovat zásilku",
+              { "title": "Kontaktovat podporu", "payload": "SUPPORT" }
+            ],
+            "ttl": 5
+          }
+        },
+        {
+          "sms": {
+            "body": "Vaše objednávka ORD-1001 byla odeslána."
+          }
+        }
+      ]
+    }
+    ```
+
+    Pokud zprávu do Messengeru nelze odeslat — například mimo 24hodinové okno bez tagu —, odejde SMS.
+  </Step>
+</Steps>
+
+---
+
+## 24hodinové okno a tagy
+
+Do 24 hodin od poslední zprávy uživatele můžete poslat cokoli. Pole `messaging_type` v tomto okně nastavíte na `RESPONSE` (odpověď na zprávu uživatele, výchozí) nebo `UPDATE` (proaktivní zpráva).
+
+Po uplynutí 24 hodin je povolena jen zpráva s polem `tag`, a to jen pro účel tagu podle pravidel společnosti Meta. Propagační obsah povolen není. Pole `tag` přijímá hodnoty `ACCOUNT_UPDATE`, `CONFIRMED_EVENT_UPDATE`, `POST_PURCHASE_UPDATE` a `HUMAN_AGENT`. Například `POST_PURCHASE_UPDATE` použijte pro informaci o objednávce.
+
+```json Krok fbm s tagem
+{
+  "fbm": {
+    "sender": "104123456789012",
+    "body": "Vaše objednávka ORD-1001 byla odeslána.",
+    "tag": "POST_PURCHASE_UPDATE"
+  }
+}
+```
+
+Zpráva mimo okno bez tagu skončí stavem `failed`. V `result_info` najdete důvod:
+
+```text result_info
+[10/2018278] Outside of the 24 hour messaging window, use a message tag
+```
+
+---
+
+## Média a rychlé odpovědi
+
+Krok `fbm` umí kromě textu poslat přílohu a tlačítka rychlé odpovědi:
+
+| Pole | Význam |
+| --- | --- |
+| `body` | Text zprávy, nejvýše 1000 znaků. Když v kroku chybí, použije se `body` z kořenového objektu. Text, který je jen URL obrázku, videa nebo zvukového souboru, se odešle jako toto médium. |
+| `image`, `video`, `audio`, `document` | URL souboru, nebo objekt `{url, caption}`. Odešle se jako příloha. |
+| `quick_replies` | 1 až 13 tlačítek pod zprávou. Položka je název (nejvýše 20 znaků, použije se i jako payload), nebo objekt `{title, payload}`. |
+| `notification_type` | `REGULAR` (zvuk a vibrace, výchozí), `SILENT_PUSH` (jen notifikace) nebo `NO_PUSH` (bez notifikace). |
+
+Krok s médiem a textem se odešle jako dvě zprávy Messengeru, nejprve médium. Účtuje se jako jedna zpráva.
+
+Volba uživatele přijde do webhooku příchozích zpráv v objektu `fbm`. Pole `reply` říká, o jakou interakci jde: `quick_reply` (rychlá odpověď), `postback` (tlačítko) nebo `reaction` (reakce na zprávu).
+
+```json Příchozí rychlá odpověď
+[
+  {
+    "gateway": "fbm",
+    "timestamp": 1700000000,
+    "type": "incoming",
+    "sender": "6789012345678901",
+    "recipient": "104123456789012",
+    "body": "Kontaktovat podporu",
+    "fbm": {
+      "reply": "quick_reply",
+      "button": {
+        "payload": "SUPPORT",
+        "text": "Kontaktovat podporu"
+      }
+    }
+  }
+]
+```
+
+Přílohy od uživatele najdete v objektu `media`.
+
+---
+
+## Stavy a odpovědi
+
+Stav zprávy dostanete do svého [webhooku](/guides/webhooks) s `gateway: fbm`:
+
+| `result` | Kdy přijde |
+| --- | --- |
+| `sent` | Zprávu přijala Meta. |
+| `delivered` | Messenger zprávu doručil uživateli. |
+| `failed` | Zprávu nešlo odeslat. Důvod od společnosti Meta je v `result_info`. |
+| `rejected` | Zpráva se vůbec neodeslala, například když stránka v `sender` není zaregistrovaná nebo v `to` chybí `fbm_psid`. |
+
+Potvrzení o přečtení se zatím nehlásí.
+
+Pole `ttl_condition` má u kroku `fbm` výchozí hodnotu `sent`. Další krok flow se pak použije jen tehdy, když zprávu nešlo odeslat. S hodnotou `delivered` se další krok použije, když Messenger do vypršení `ttl` nenahlásí doručení. Hodnotu `seen` nepoužívejte — přečtení se nehlásí, takže by se další krok použil vždy.
+
+Odpověď uživatele na doručenou zprávu se k ní přiřadí. Ve webhooku pak dostanete `request_id`, `message_id` a `payload` původní zprávy. Funguje s ní i objekt `params._incoming`, takže na odpověď můžete reagovat automaticky. Postup najdete v návodu [Automatické odpovědi](/guides/auto-replies).
+
+Zprávy přes Messenger se účtují za zprávu, ne za část SMS.
+
+---
+
+## Správa stránek
+
+Klíč může zaregistrovat až 100 stránek. Opakovaná registrace téže stránky nahradí její token. Seznam stránek vrací `GET /v1/messenger/credentials`. Přístupové tokeny se nikdy nevracejí.
+
+```bash cURL — seznam stránek
+curl https://rest-api.smsmngr.com/v1/messenger/credentials \
+  -H "x-api-key: YOUR_API_KEY"
+```
+
+Registraci zrušíte přes `DELETE /v1/messenger/credentials`. Zprávy z této stránky pak zhruba do 10 minut začneme zamítat.
+
+```bash cURL — zrušení registrace
+curl -X DELETE https://rest-api.smsmngr.com/v1/messenger/credentials \
+  -H "x-api-key: YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "page_id": "104123456789012"
+  }'
+```
+
+---
+
+## Příjem zpráv z Instagramu
+
+Přímé zprávy (Direct) svého profesionálního účtu Instagramu můžete přijímat do webhooku příchozích zpráv, do inboxu a do chatu — stejně jako zprávy WhatsAppu.
+
+### Zaregistrujte účet
+
+Účet Instagramu musí být profesionální a připojený k facebookové stránce. Zaregistrujte ho jednou voláním `POST /v1/instagram/credentials`. Pošlete `page_id` připojené stránky a page access token v poli `access_token`, nebo `user_access_token` z Facebook Login.
+
+```bash cURL
+curl -X POST https://rest-api.smsmngr.com/v1/instagram/credentials \
+  -H "x-api-key: YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "page_id": "104123456789012",
+    "access_token": "YOUR_PAGE_ACCESS_TOKEN"
+  }'
+```
+
+```json Odpověď
+{
+  "success": true,
+  "account": {
+    "instagram_id": "17841400000000001",
+    "username": "example.shop",
+    "name": "Example Shop",
+    "page_id": "104123456789012",
+    "webhooks_subscribed": true
+  }
+}
+```
+
+Ověříme token, zjistíme připojený účet Instagramu a přihlásíme naši aplikaci Meta k webhookům stránky. Bez tohoto přihlášení (`webhooks_subscribed: false`) zprávy z Instagramu nepřicházejí.
+
+### Přijímejte zprávy
+
+Zprávy přicházejí do webhooku příchozích zpráv s `gateway: instagram`. Instagram-scoped ID uživatele (IGSID) je v poli `sender` a ID vašeho účtu Instagramu v poli `recipient`.
+
+```json Příchozí rychlá odpověď z Instagramu
+[
+  {
+    "gateway": "instagram",
+    "timestamp": 1700000000,
+    "type": "incoming",
+    "sender": "5550001112223334",
+    "recipient": "17841400000000001",
+    "body": "M",
+    "instagram": {
+      "reply": "quick_reply",
+      "button": {
+        "payload": "SIZE_M",
+        "text": "M"
+      }
+    }
+  }
+]
+```
+
+Odpověď na příběh, rychlé odpovědi, tlačítka a reakce najdete v objektu `instagram`. Přílohy jsou v objektu `media`. Sdílené příspěvky, zmínky v příbězích a reels nepodporujeme — v objektu `instagram` mají vyplněné pole `unsupported_type`.
+
+### Spravujte účty
+
+Klíč může zaregistrovat až 100 účtů. Seznam účtů vrací `GET /v1/instagram/credentials`. Registraci zrušíte přes `DELETE /v1/instagram/credentials` s polem `instagram_id`.
+
+```bash cURL — zrušení registrace
+curl -X DELETE https://rest-api.smsmngr.com/v1/instagram/credentials \
+  -H "x-api-key: YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "instagram_id": "17841400000000001"
+  }'
+```
+
+---
+
+## Další kroky
+
+<CardGroup cols={2}>
+  <Card title="Push notifikace" icon="paper-plane" href="/guides/send-push">
+    Posílejte notifikace do své mobilní aplikace nebo PWA se záložní SMS.
+  </Card>
+
+  <Card title="Webhooky" icon="webhook" href="/guides/webhooks">
+    Přijímejte stavy zpráv a příchozí zprávy na svém serveru.
+  </Card>
+
+  <Card title="Automatické odpovědi" icon="reply" href="/guides/auto-replies">
+    Reagujte na odpovědi a rychlé odpovědi uživatelů automaticky.
+  </Card>
+
+  <Card title="Flow zpráv" icon="timeline" href="/concepts/message-flow">
+    Zjistěte, jak funguje přechod z Messengeru na SMS.
+  </Card>
+</CardGroup>

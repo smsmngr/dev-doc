@@ -14,6 +14,8 @@ SmsManager hledá odesílatele pro každý krok flow v tomto pořadí:
 2. **`sender` v kořeni požadavku.** Platí pro všechny kroky flow, které vlastní `sender` nemají.
 3. **`default_sender` účtu.** Použije se, když `sender` neuvedete ani na jedné úrovni.
 
+Výjimkou je krok `push`. Jeho `sender` uveďte vždy přímo v kroku — kořenový `sender` ani `default_sender` se pro `push` nepoužije.
+
 Bez pole `flow` se zpráva odešle jako jeden krok `sms`. Kořenový `sender` pak stačí:
 
 ```json Tělo požadavku
@@ -36,8 +38,10 @@ Hodnota `sender` musí být platná pro kanál kroku, na který se použije:
 | `viber` | Název nebo číslo zaregistrované pro Viber Business Messages. |
 | `whatsapp_text`, `whatsapp_template` | Phone Number ID vašeho WhatsApp čísla. |
 | `rcs` | RCS agent zaregistrovaný pro váš účet. |
+| `push` | Push odesílatel — aplikace, ke které jste nahráli přístupové údaje pro push notifikace, např. `com.example.app`. |
+| `fbm` | ID facebookové stránky zaregistrované pro váš účet (pouze číslice). |
 
-Ve všech kanálech můžete místo konkrétní hodnoty použít [alias odesílatele](#alias-odesílatele).
+V kanálech adresovaných telefonním číslem (`sms`, `viber`, `whatsapp_text`, `whatsapp_template`, `rcs`) můžete místo konkrétní hodnoty použít [alias odesílatele](#alias-odesílatele).
 
 Krok, jehož kanál nemá danou hodnotu zaregistrovanou, ji ignoruje. Pokud kombinujete kanály s různými odesílateli, přepište kořenový `sender` v příslušném kroku:
 

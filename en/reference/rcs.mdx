@@ -99,16 +99,33 @@ Use at most one media field per message.
 
 ## Buttons (`buttons`)
 
-The `buttons` array adds **reply suggestions** (chips) below the message. Each button has a `type` — either `reply` (a quick reply) or `url` (opens a link).
+The `buttons` array adds **reply and action suggestions** (chips) below the message. You can add at most 11 buttons below a message and at most 4 to a single card. Each button has a `type` that sets its action:
+
+| `type` | Action |
+| --- | --- |
+| `reply` | A quick reply. It returns the `postback` value as an incoming event. |
+| `url` | Opens a web page. |
+| `dial` | Starts a call to `phone_number`. |
+| `location` | Shows a place on the map — by `latitude` and `longitude`, or by `query`. |
+| `share_location` | Asks the recipient to share their location. |
+| `calendar` | Adds an event to the calendar. |
 
 | Button field | Applies to | Description |
 | --- | --- | --- |
-| `type` | both | `reply` or `url`. |
-| `text` | both | The button label. |
-| `postback` | both | The value returned in the incoming webhook when the recipient taps the button (`postbackData`). |
+| `type` | all | The button type from the table above. Required. |
+| `text` | all | The button label (max. 25 characters). Required. |
+| `postback` | all | The value returned in the incoming webhook when the recipient taps the button (`postbackData`). Max. 2048 characters. If you omit it, the button `text` is used. |
 | `url` | `url` | The target URL. Required for `url` buttons. |
-| `description` | `url` | A description of the link being opened. |
+| `description` | `url`, `calendar` | For `url`, a description of the link being opened; for `calendar`, the event description. |
 | `webview` | `url` | Opens the URL in an in-app webview instead of the browser. Set the size with `FULL`, `HALF`, or `TALL` (`webviewViewMode`). |
+| `phone_number` | `dial` | The phone number to dial, in international format. Required for `dial` buttons. |
+| `latitude`, `longitude` | `location` | The latitude (-90 to 90) and longitude (-180 to 180) of the place. Set both, or use `query` instead. |
+| `query` | `location` | A map search query, instead of coordinates. |
+| `label` | `location` | The name of the place shown on the map. |
+| `start_time`, `end_time` | `calendar` | The start and end of the event — an ISO 8601 date and time with a time zone. `end_time` must be after `start_time`. Required for `calendar` buttons. |
+| `title` | `calendar` | The event title. Required for `calendar` buttons. |
+
+A tap on any button arrives in the incoming webhook in the `rcs.button` object with the `postback`, `text`, and `type` fields. The `type` value is `REPLY` for `reply` buttons and `ACTION` for all other types.
 
 ```json
 {
@@ -123,6 +140,21 @@ The `buttons` array adds **reply suggestions** (chips) below the message. Each b
 }
 ```
 
+```json Action buttons
+{
+  "rcs": {
+    "sender": "muj_rcs_agent",
+    "body": "Your booking for December 5 at 10:00 is confirmed.",
+    "buttons": [
+      { "type": "dial", "text": "Call us", "phone_number": "420777123456" },
+      { "type": "location", "text": "Show on map", "latitude": 50.0755, "longitude": 14.4378, "label": "Our branch" },
+      { "type": "calendar", "text": "Add to calendar", "title": "Booking", "start_time": "2026-12-05T10:00:00+01:00", "end_time": "2026-12-05T11:00:00+01:00" },
+      { "type": "share_location", "text": "Share location" }
+    ]
+  }
+}
+```
+
 ---
 
 ## Standalone rich card (`card`)
@@ -131,12 +163,14 @@ The `card` field sends a single card with an image/video, a title, a description
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `title` | string | The card title. |
-| `description` | string | The card description. |
+| `title` | string | The card title (max. 200 characters). |
+| `description` | string | The card description (max. 2000 characters). |
 | `file` | string | The media URL (image/video). |
 | `thumbnail` | string | The thumbnail URL. |
 | `height` | string | The card's media height: `SHORT`, `MEDIUM`, or `TALL`. Defaults to `MEDIUM`. |
-| `buttons` | array | The card buttons (same shape as above). |
+| `orientation` | string | The card layout: `VERTICAL` (default) or `HORIZONTAL`. `HORIZONTAL` places the media next to the text. |
+| `image_alignment` | string | The side the media is on in a `HORIZONTAL` card: `LEFT` (default) or `RIGHT`. |
+| `buttons` | array | The card buttons (same shape as above), at most 4. |
 
 ```json
 {
@@ -159,16 +193,18 @@ The `card` field sends a single card with an image/video, a title, a description
 
 ## Carousel (`carousel`)
 
-The `carousel` field sends a horizontally scrollable row of **2 to 10** cards. Each card has the same fields as a standalone rich card:
+The `carousel` field sends a horizontally scrollable row of **2 to 10** cards. Each card has the same fields as a standalone rich card, except `orientation` and `image_alignment` — those apply only to a standalone `card`:
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `title` | string | The card title. |
-| `description` | string | The card description. |
+| `title` | string | The card title (max. 200 characters). |
+| `description` | string | The card description (max. 2000 characters). |
 | `file` | string | The media URL. |
 | `thumbnail` | string | The thumbnail URL. |
 | `height` | string | The card's media height: `SHORT`, `MEDIUM`, or `TALL`. Defaults to `MEDIUM`. |
-| `buttons` | array | The card buttons. |
+| `buttons` | array | The card buttons, at most 4. |
+
+Set the width of the carousel cards with the `card_width` field in the `rcs` object, next to the `carousel` field: `SMALL` or `MEDIUM` (default). `SMALL` cards cannot use media with the `TALL` height.
 
 ```json
 {

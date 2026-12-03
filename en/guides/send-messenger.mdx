@@ -1,0 +1,354 @@
+---
+title: "Facebook Messenger and Instagram"
+sidebarTitle: "Messenger and Instagram"
+description: "Register your Facebook page, reply to users on Facebook Messenger through the fbm channel of the JSON API v2 with an SMS fallback, and receive Instagram direct messages in your webhook."
+---
+
+The `fbm` channel sends messages to Facebook Messenger users from your Facebook page. The page can message a user only after the user has messaged it first. You receive users' messages in your webhook, in the inbox and in the chat. You can receive the direct messages of your Instagram account the same way.
+
+<Note>
+  Sending messages to Instagram is not available yet. Instagram is supported for receiving messages only.
+</Note>
+
+## Prerequisites
+
+- A Facebook page that you manage.
+- An SmsManager API key. The page is registered by a key with scope `full` or `rest-api`.
+- The API key's default webhook URL (`default_callback_url`), where incoming messages are delivered. To set it, see the [Webhooks](/guides/webhooks) guide.
+- Base URL for sending: `https://api.smsmngr.com/v2`
+- Base URL for account management: `https://rest-api.smsmngr.com/v1`
+- Authentication header: `x-api-key: YOUR_API_KEY`
+
+---
+
+<Steps>
+  <Step title="Register your page">
+    Register the page once — much like a WhatsApp phone number. The easiest way is to connect it in the SmsManager app: open **Senders** → **New sender** → **Facebook Messenger** and sign in with Facebook.
+
+    Through the API, register the page by calling `POST /v1/messenger/credentials`. Send `page_id` and a long-lived page access token in the `access_token` field. You can send a `user_access_token` from Facebook Login instead.
+
+    ```bash cURL
+    curl -X POST https://rest-api.smsmngr.com/v1/messenger/credentials \
+      -H "x-api-key: YOUR_API_KEY" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "page_id": "104123456789012",
+        "access_token": "YOUR_PAGE_ACCESS_TOKEN"
+      }'
+    ```
+
+    ```json Response
+    {
+      "success": true,
+      "page": {
+        "page_id": "104123456789012",
+        "name": "Example Shop",
+        "webhooks_subscribed": true
+      }
+    }
+    ```
+
+    We verify that the token belongs to this very page. We then add the page to your senders for `fbm` and share it with the child keys that share senders. A new page takes effect for sending within about 10 minutes.
+
+    <Note>
+      The value `webhooks_subscribed: true` means that our Meta app subscribed to the page's webhooks. That is how users' messages reach your webhook and how deliveries are reported. Sending works without it too.
+    </Note>
+  </Step>
+  <Step title="Get the user's PSID">
+    You address a Messenger user by their page-scoped ID (PSID). You get it from the message the user sends to your page. The message arrives in the incoming message webhook with `gateway: fbm`: the PSID is in the `sender` field and your page ID in the `recipient` field.
+
+    ```json Incoming Messenger message
+    [
+      {
+        "gateway": "fbm",
+        "timestamp": 1700000000,
+        "type": "incoming",
+        "sender": "6789012345678901",
+        "recipient": "104123456789012",
+        "body": "Hello, do you have size M in stock?",
+        "fbm": {}
+      }
+    ]
+    ```
+
+    Store the PSID in your backend together with the page. A PSID belongs to one page — the same user has a different PSID on another page.
+  </Step>
+  <Step title="Send a message">
+    Send a message with an `fbm` step in `flow`. Put the page ID into the step's `sender` and the `fbm_psid` value into `to`.
+
+    ```json Request body
+    {
+      "to": [
+        { "fbm_psid": "6789012345678901" }
+      ],
+      "flow": [
+        {
+          "fbm": {
+            "sender": "104123456789012",
+            "body": "Your order ORD-1001 has been shipped."
+          }
+        }
+      ]
+    }
+    ```
+
+    ```bash cURL
+    curl -X POST https://api.smsmngr.com/v2/message \
+      -H "x-api-key: YOUR_API_KEY" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "to": [
+          { "fbm_psid": "6789012345678901" }
+        ],
+        "flow": [
+          {
+            "fbm": {
+              "sender": "104123456789012",
+              "body": "Your order ORD-1001 has been shipped."
+            }
+          }
+        ]
+      }'
+    ```
+
+    The page in `sender` must be registered. We reject a message from a page that is not registered.
+  </Step>
+  <Step title="Add an SMS fallback">
+    Add an `sms` step after the `fbm` step and add `phone_number` to `to`. In the `fbm` step, set `ttl` (in minutes).
+
+    ```json Request body
+    {
+      "to": [
+        {
+          "fbm_psid": "6789012345678901",
+          "phone_number": "420777123456"
+        }
+      ],
+      "flow": [
+        {
+          "fbm": {
+            "sender": "104123456789012",
+            "body": "Your order ORD-1001 has been shipped.",
+            "tag": "POST_PURCHASE_UPDATE",
+            "image": "https://example.com/parcel.jpg",
+            "quick_replies": [
+              "Track parcel",
+              { "title": "Contact support", "payload": "SUPPORT" }
+            ],
+            "ttl": 5
+          }
+        },
+        {
+          "sms": {
+            "body": "Your order ORD-1001 has been shipped."
+          }
+        }
+      ]
+    }
+    ```
+
+    If the message can't be sent to Messenger — for example outside the 24-hour window without a tag — the SMS goes out.
+  </Step>
+</Steps>
+
+---
+
+## The 24-hour window and tags
+
+Within 24 hours of the user's last message you can send anything. In this window, set the `messaging_type` field to `RESPONSE` (a reply to the user's message, the default) or `UPDATE` (a proactive message).
+
+After 24 hours, only a message with the `tag` field is allowed, and only for the purpose of the tag under Meta's rules. Promotional content is not allowed. The `tag` field accepts the values `ACCOUNT_UPDATE`, `CONFIRMED_EVENT_UPDATE`, `POST_PURCHASE_UPDATE` and `HUMAN_AGENT`. For example, use `POST_PURCHASE_UPDATE` for an order update.
+
+```json fbm step with a tag
+{
+  "fbm": {
+    "sender": "104123456789012",
+    "body": "Your order ORD-1001 has been shipped.",
+    "tag": "POST_PURCHASE_UPDATE"
+  }
+}
+```
+
+A message outside the window without a tag ends with the `failed` status. You find the reason in `result_info`:
+
+```text result_info
+[10/2018278] Outside of the 24 hour messaging window, use a message tag
+```
+
+---
+
+## Media and quick replies
+
+Besides text, the `fbm` step can send an attachment and quick reply buttons:
+
+| Field | Meaning |
+| --- | --- |
+| `body` | Message text, at most 1000 characters. When the step has none, the `body` from the root object is used. A text that is only the URL of an image, video or audio file is sent as that media. |
+| `image`, `video`, `audio`, `document` | The file URL, or an object `{url, caption}`. Sent as an attachment. |
+| `quick_replies` | 1 to 13 buttons below the message. An item is a title (at most 20 characters, also used as the payload) or an object `{title, payload}`. |
+| `notification_type` | `REGULAR` (sound and vibration, the default), `SILENT_PUSH` (notification only) or `NO_PUSH` (no notification). |
+
+A step with media and text is sent as two Messenger messages, the media first. It is billed as one message.
+
+The user's choice arrives in the incoming message webhook in the `fbm` object. The `reply` field tells you the kind of interaction: `quick_reply` (a quick reply), `postback` (a button) or `reaction` (a reaction to a message).
+
+```json Incoming quick reply
+[
+  {
+    "gateway": "fbm",
+    "timestamp": 1700000000,
+    "type": "incoming",
+    "sender": "6789012345678901",
+    "recipient": "104123456789012",
+    "body": "Contact support",
+    "fbm": {
+      "reply": "quick_reply",
+      "button": {
+        "payload": "SUPPORT",
+        "text": "Contact support"
+      }
+    }
+  }
+]
+```
+
+Attachments from the user are in the `media` object.
+
+---
+
+## Statuses and replies
+
+You receive the message status in your [webhook](/guides/webhooks) with `gateway: fbm`:
+
+| `result` | When it arrives |
+| --- | --- |
+| `sent` | Meta accepted the message. |
+| `delivered` | Messenger delivered the message to the user. |
+| `failed` | The message could not be sent. The reason from Meta is in `result_info`. |
+| `rejected` | The message was not sent at all, for example when the page in `sender` is not registered or `to` has no `fbm_psid`. |
+
+Read receipts are not reported yet.
+
+For the `fbm` step, the `ttl_condition` field defaults to `sent`. The next flow step is then used only when the message could not be sent. With the value `delivered`, the next step is used when Messenger doesn't report delivery before `ttl` expires. Don't use the value `seen` — reads are not reported, so the next step would always be used.
+
+A user's reply to a delivered message is matched to it. The webhook then carries the `request_id`, `message_id` and `payload` of the original message. The `params._incoming` object works with it too, so you can react to the reply automatically. For the steps, see the [Auto-replies](/guides/auto-replies) guide.
+
+Messenger messages are billed per message, not per SMS part.
+
+---
+
+## Managing pages
+
+A key can register up to 100 pages. Registering the same page again replaces its token. `GET /v1/messenger/credentials` returns the list of pages. Access tokens are never returned.
+
+```bash cURL — list pages
+curl https://rest-api.smsmngr.com/v1/messenger/credentials \
+  -H "x-api-key: YOUR_API_KEY"
+```
+
+Unregister a page with `DELETE /v1/messenger/credentials`. We then start rejecting messages from that page within about 10 minutes.
+
+```bash cURL — unregister a page
+curl -X DELETE https://rest-api.smsmngr.com/v1/messenger/credentials \
+  -H "x-api-key: YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "page_id": "104123456789012"
+  }'
+```
+
+---
+
+## Receiving messages from Instagram
+
+You can receive the direct messages of your Instagram professional account in the incoming message webhook, in the inbox and in the chat — just like WhatsApp messages.
+
+### Register the account
+
+The Instagram account must be a professional account connected to a Facebook page. Register it once by calling `POST /v1/instagram/credentials`. Send the `page_id` of the connected page and a page access token in the `access_token` field, or a `user_access_token` from Facebook Login.
+
+```bash cURL
+curl -X POST https://rest-api.smsmngr.com/v1/instagram/credentials \
+  -H "x-api-key: YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "page_id": "104123456789012",
+    "access_token": "YOUR_PAGE_ACCESS_TOKEN"
+  }'
+```
+
+```json Response
+{
+  "success": true,
+  "account": {
+    "instagram_id": "17841400000000001",
+    "username": "example.shop",
+    "name": "Example Shop",
+    "page_id": "104123456789012",
+    "webhooks_subscribed": true
+  }
+}
+```
+
+We verify the token, look up the connected Instagram account and subscribe our Meta app to the page's webhooks. Without that subscription (`webhooks_subscribed: false`), Instagram messages don't arrive.
+
+### Receive messages
+
+Messages arrive in the incoming message webhook with `gateway: instagram`. The user's Instagram-scoped ID (IGSID) is in the `sender` field and the ID of your Instagram account in the `recipient` field.
+
+```json Incoming Instagram quick reply
+[
+  {
+    "gateway": "instagram",
+    "timestamp": 1700000000,
+    "type": "incoming",
+    "sender": "5550001112223334",
+    "recipient": "17841400000000001",
+    "body": "M",
+    "instagram": {
+      "reply": "quick_reply",
+      "button": {
+        "payload": "SIZE_M",
+        "text": "M"
+      }
+    }
+  }
+]
+```
+
+Story replies, quick replies, buttons and reactions are in the `instagram` object. Attachments are in the `media` object. Shared posts, story mentions and reels are not supported — they have the `unsupported_type` field set in the `instagram` object.
+
+### Manage accounts
+
+A key can register up to 100 accounts. `GET /v1/instagram/credentials` returns the list of accounts. Unregister an account with `DELETE /v1/instagram/credentials` and the `instagram_id` field.
+
+```bash cURL — unregister an account
+curl -X DELETE https://rest-api.smsmngr.com/v1/instagram/credentials \
+  -H "x-api-key: YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "instagram_id": "17841400000000001"
+  }'
+```
+
+---
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Push notifications" icon="paper-plane" href="/guides/send-push">
+    Send notifications to your mobile app or PWA with an SMS fallback.
+  </Card>
+
+  <Card title="Webhooks" icon="webhook" href="/guides/webhooks">
+    Receive message statuses and incoming messages on your server.
+  </Card>
+
+  <Card title="Auto-replies" icon="reply" href="/guides/auto-replies">
+    React to users' replies and quick replies automatically.
+  </Card>
+
+  <Card title="Message flow" icon="timeline" href="/concepts/message-flow">
+    Learn how falling back from Messenger to SMS works.
+  </Card>
+</CardGroup>

@@ -37,6 +37,10 @@ Pro sledování v reálném čase použijte [webhooky](/guides/webhooks). O kaž
 | `GET /requests?dates=` | Souhrnné statistiky po dnech, volitelně po tazích | Reporty a dashboardy |
 | `GET /inbox?date=` | Přijaté zprávy za jeden den | Zpracování odpovědí, záloha k webhookům |
 
+<Note>
+  Parametry `date` a `dates` označují dny v UTC. Zpráva odeslaná v 00:30 středoevropského letního času tak patří ještě k předchozímu dni.
+</Note>
+
 ---
 
 ## Stav jedné zprávy
@@ -54,7 +58,7 @@ curl "https://rest-api.smsmngr.com/v1/message?id=e27ff0ac-87b5-4e1d-b644-5fc6029
   "message": {
     "status_code": "200",
     "delivery_code": "201",
-    "status_info": "Delivered",
+    "status_info": null,
     "tag": "newsletter",
     "body": "Dobrý den, vaše objednávka je na cestě.",
     "to": { "phone_number": "420777123456" },
@@ -77,9 +81,9 @@ curl "https://rest-api.smsmngr.com/v1/message?id=e27ff0ac-87b5-4e1d-b644-5fc6029
 
 | Pole | Popis |
 | --- | --- |
-| `status_code` | Stavový kód odeslání. `200` znamená odesláno. |
-| `delivery_code` | Stavový kód doručení. `201` znamená doručeno, `202` zobrazeno. |
-| `status_info` | Textový popis stavu, například `Delivered`. |
+| `status_code` | Stavový kód odeslání. `200` znamená odesláno. `101` znamená, že zpráva před odesláním čeká na schválení. |
+| `delivery_code` | Stavový kód doručení. `201` znamená doručeno, `202` zobrazeno. Kódy `302`–`309` znamenají, že zpráva byla zamítnuta před odesláním. |
+| `status_info` | Důvod selhání zprávy (`delivery_code` `300`) nebo důvod čekání na schválení (`status_code` `101`). Jinak `null`. Viz [Pole status_info](#pole-status_info). |
 | `tag`, `body`, `to` | Tag, text a příjemce zprávy tak, jak jste je odeslali. |
 | `request_id` | ID požadavku, ve kterém jste zprávu odeslali. |
 | `ts_created`, `ts_sent`, `ts_delivered`, `ts_seen`, `ts_clicked`, `ts_updated` | Čas vytvoření, odeslání, doručení, zobrazení, prokliku a poslední změny. Dokud událost nenastane, je hodnota `null`. |
@@ -87,8 +91,80 @@ curl "https://rest-api.smsmngr.com/v1/message?id=e27ff0ac-87b5-4e1d-b644-5fc6029
 | `flow_index` | Index kroku `flow`, který se použil. |
 | `flow_status` | Stavové kódy (`status_code`, `delivery_code`) jednotlivých kroků, klíčované indexem kroku. |
 | `price` | Cena zprávy. |
+| `step` | Jen s parametrem `detail=step`. Krok `flow`, na kterém se zpráva právě nachází. Viz [Detail kroku flow](#detail-kroku-flow). |
 
 Stavové kódy jsou řetězce (`"200"`, ne `200`), proto je tak i porovnávejte. Význam všech kódů najdete v [přehledu chyb](/reference/errors).
+
+### Čekání na schválení a zamítnutí
+
+Zprávu, která se neodeslala, poznáte podle těchto kódů:
+
+| Kód | Pole | Význam |
+| --- | --- | --- |
+| `101` | `status_code` | Zpráva čeká před odesláním na schválení. Důvod je ve `status_info`. |
+| `302` | `delivery_code` | Neplatné telefonní číslo. |
+| `303` | `delivery_code` | Odmítnutá destinace. Odesílání na ni není povoleno, nebo ji zakazuje omezení destinací API klíče. |
+| `304` | `delivery_code` | Příjemce je na blacklistu nebo se odhlásil. |
+| `305` | `delivery_code` | Neplatná zpráva. |
+| `306` | `delivery_code` | Příliš mnoho zpráv stejnému příjemci v krátkém čase. |
+| `307` | `delivery_code` | Nedostatečný kredit. |
+| `308` | `delivery_code` | Požadavek přišel ze zablokované IP adresy. |
+| `309` | `delivery_code` | Zpráva čekala na schválení a schválena nebyla. |
+
+Kódy `302`–`309` hlásí i webhook, a to jako `result: rejected` s kódem v poli `result_info`. Čekání na schválení (`101`) webhook nehlásí. Zjistíte ho jen přes `GET /message`.
+
+### Pole status_info
+
+Pole `status_info` je vyplněné jen ve dvou případech. Jinak je `null`, a to i u doručené zprávy.
+
+- **Zpráva selhala** (`delivery_code` `300`). Důvod se vyplňuje jen u WhatsAppu, Facebook Messengeru a push notifikací. Jde o chybu, kterou poskytovatel kanálu nahlásil pro váš vlastní účet. Krok flow, kterému vypršelo TTL, má hodnotu `TTL expired`. U ostatních kanálů zůstává `null`.
+- **Zpráva čeká na schválení** (`status_code` `101`). Pole obsahuje důvod, například `[101] Waiting for approval (link_limited)`.
+
+### Detail kroku flow
+
+S parametrem `detail=step` přidá odpověď objekt `step`. Popisuje krok `flow`, na kterém se zpráva právě nachází, a obsahuje text, odesílatele a příjemce, které se skutečně odesílají. Pole `body` na nejvyšší úrovni obsahuje jen tělo z kořene požadavku. Tělo nastavené na kroku flow v něm nenajdete.
+
+```bash cURL
+curl "https://rest-api.smsmngr.com/v1/message?id=e27ff0ac-87b5-4e1d-b644-5fc6029e2a11&detail=step" \
+  -H "x-api-key: YOUR_API_KEY"
+```
+
+```json Odpověď (výňatek)
+{
+  "success": true,
+  "message": {
+    "status_code": "200",
+    "delivery_code": null,
+    "status_info": null,
+    "body": "Vaše objednávka je na cestě.",
+    "to": { "phone_number": "420777123456" },
+    "flow": [
+      { "viber": { "sender": "MujObchod", "body": "Vaše objednávka je na cestě. Sledujte ji v aplikaci." } },
+      { "sms": {} }
+    ],
+    "flow_index": "0",
+    "step": {
+      "index": 0,
+      "channel": "viber",
+      "gateway": null,
+      "sender": "MujObchod",
+      "body": "Vaše objednávka je na cestě. Sledujte ji v aplikaci.",
+      "to": "420777123456"
+    }
+  }
+}
+```
+
+| Pole | Popis |
+| --- | --- |
+| `index` | Index kroku ve `flow`. |
+| `channel` | Kanál kroku, například `sms`, `viber` nebo `whatsapp_text`. |
+| `gateway` | Gateway kroku, pokud ji krok má. Jinak `null`. |
+| `sender` | Odesílatel použitý pro krok. Je to vlastní odesílatel kroku, jinak odesílatel z kořene požadavku. |
+| `body` | Text, který krok odesílá. Je to vlastní tělo kroku, jinak tělo z kořene požadavku. |
+| `to` | Telefonní číslo příjemce. |
+
+Pokud zpráva takový krok nemá, je `step` `null`. Jiná hodnota parametru `detail` než `step` vrátí chybu `400`.
 
 U zprávy s více kroky, například Viber se zálohou na SMS, vám `flow_index` řekne, který krok se použil. V `flow_status` vidíte stav každého kroku zvlášť.
 
@@ -106,7 +182,7 @@ Zprávy odeslané přes `POST /messages` v JSON API v2 mají ID s příponou ind
 
 | Parametr | Povinný | Popis |
 | --- | --- | --- |
-| `date` | ano | Den ve formátu `YYYY-MM-DD`. |
+| `date` | ano | Den ve formátu `YYYY-MM-DD`, v UTC. |
 | `tag` | ne | Vrátí jen zprávy s tímto tagem. Tagy oddělené čárkou se před porovnáním normalizují a seřadí, takže na jejich pořadí nezáleží. |
 | `phone_number` | ne | Vrátí jen zprávy pro toto telefonní číslo příjemce. |
 | `subid` | ne | ID podúčtu. Výchozí hodnota je `default`. |
@@ -213,7 +289,7 @@ while True:
 
 ## Statistiky jednoho požadavku
 
-`GET /request` vrací souhrnné statistiky jednoho odesílacího požadavku. Jako `id` použijte `request_id`, které vám JSON API v2 vrátilo při odeslání. Statistiky se vedou po dnech, proto zadejte i `date`.
+`GET /request` vrací souhrnné statistiky jednoho odesílacího požadavku. Jako `id` použijte `request_id`, které vám JSON API v2 vrátilo při odeslání. Statistiky se vedou po dnech, proto zadejte i `date` — den v UTC.
 
 ```bash cURL
 curl "https://rest-api.smsmngr.com/v1/request?date=2026-07-30&id=bc36f3d1-d284-463a-921b-a3560c154649" \
@@ -254,11 +330,11 @@ Všechny hodnoty v objektu `request` jsou řetězce, včetně čítačů a čas�
 
 ## Statistiky po dnech a tazích
 
-`GET /requests` sčítá statistiky za celé dny. V parametru `dates` předejte jedno nebo více dat oddělených čárkou.
+`GET /requests` sčítá statistiky za celé dny. V parametru `dates` předejte jedno nebo více dat oddělených čárkou. Každá zpráva se počítá ke dni (UTC), kdy byla odeslána. Platí to i pro doručenky, které dorazí později.
 
 | Parametr | Povinný | Popis |
 | --- | --- | --- |
-| `dates` | ano | Data oddělená čárkou, například `2026-07-29,2026-07-30`. |
+| `dates` | ano | Data oddělená čárkou, například `2026-07-29,2026-07-30`. Dny v UTC. |
 | `tag` | ne | Vrátí jen statistiky zpráv s tímto tagem. |
 | `group` | ne | Hodnota `tag` vrátí rozpad po tazích místo souhrnu za den. |
 | `subid` | ne | ID podúčtu. Výchozí hodnota je `default`. |
@@ -387,7 +463,7 @@ Skutečná odpověď obsahuje u každého tagu všechna pole souhrnu, včetně `
 
 ## Přijaté zprávy
 
-`GET /inbox` vrací zprávy, které jste přijali v zadaný den. Najdete tu odpovědi na vaše zprávy i nevyžádané příchozí zprávy.
+`GET /inbox` vrací zprávy, které jste přijali v zadaný den (UTC). Najdete tu odpovědi na vaše zprávy i nevyžádané příchozí zprávy.
 
 ```bash cURL
 curl "https://rest-api.smsmngr.com/v1/inbox?date=2026-07-30" \

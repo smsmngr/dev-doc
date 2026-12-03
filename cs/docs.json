@@ -71,6 +71,8 @@
               "guides/send-sms",
               "guides/send-viber",
               "guides/send-whatsapp",
+              "guides/send-push",
+              "guides/send-messenger",
               "guides/whatsapp-sms-fallback",
               "guides/batch-sending",
               "guides/url-shortening"
@@ -125,6 +127,7 @@
               "POST /messages",
               "GET /simple/message",
               "POST /simple/message",
+              "POST /push/status",
               "api-reference/json-v2/sent-message-webhook"
             ]
           },
@@ -157,14 +160,19 @@
                 "expanded": true,
                 "pages": [
                   "GET /credit",
+                  "GET /credit/movements",
                   "GET /credit/services",
                   "GET /credit/prices",
                   "POST /credit/price",
                   "GET /credit/notify",
                   "POST /credit/notify",
+                  "GET /credit/recurring",
+                  "POST /credit/recurring",
                   "GET /credit/orders",
                   "POST /credit/order",
-                  "POST /credit/cancel"
+                  "POST /credit/cancel",
+                  "POST /credit/transfer",
+                  "GET /credit/transfers"
                 ]
               },
               {
@@ -217,11 +225,18 @@
                 ]
               },
               {
-                "group": "Zařízení a příjemci",
+                "group": "Push, Messenger a Instagram",
                 "expanded": true,
                 "pages": [
-                  "POST /push/device",
-                  "POST /recipient/register"
+                  "GET /push/credentials",
+                  "POST /push/credentials",
+                  "DELETE /push/credentials",
+                  "GET /messenger/credentials",
+                  "POST /messenger/credentials",
+                  "DELETE /messenger/credentials",
+                  "GET /instagram/credentials",
+                  "POST /instagram/credentials",
+                  "DELETE /instagram/credentials"
                 ]
               }
             ]
@@ -280,6 +295,16 @@
                   "POST /whatsapp/analytics/conversations",
                   "POST /whatsapp/analytics/templates",
                   "POST /whatsapp/analytics/templates/enable"
+                ]
+              },
+              {
+                "group": "Volání",
+                "expanded": true,
+                "pages": [
+                  "POST /whatsapp/calling/settings",
+                  "POST /whatsapp/calling/info",
+                  "POST /whatsapp/calling/sip-credentials",
+                  "POST /whatsapp/calling/permissions"
                 ]
               }
             ]
@@ -512,6 +537,22 @@
     {
       "source": "/api-reference/waba/manage",
       "destination": "/api-reference/waba/overview"
+    },
+    {
+      "source": "/api-reference/partner/registrovat-push-zařízení",
+      "destination": "/api-reference/rest/overview"
+    },
+    {
+      "source": "/api-reference/partner/registrovat-příjemce",
+      "destination": "/api-reference/rest/overview"
+    },
+    {
+      "source": "/api-reference/blacklist/stáhnout-blacklist",
+      "destination": "/api-reference/blacklist/stáhnout-blacklist-nebo-zjistit-jeho-velikost"
+    },
+    {
+      "source": "/api-reference/blacklist/stáhnout-opt-out-seznam",
+      "destination": "/api-reference/blacklist/stáhnout-opt-out-seznam-nebo-zjistit-jeho-velikost"
     }
   ]
 }

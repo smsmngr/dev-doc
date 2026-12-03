@@ -36,7 +36,8 @@ After a message is sent, SmsManager delivers one or more webhook callbacks to yo
 | `undelivered` | The carrier attempted delivery but could not reach the recipient's device. |
 | `rejected` | The message was not sent at all — typically due to insufficient credit or an invalid phone number. |
 | `failed` | A technical failure occurred during the sending process. |
-| `seen` | The message was opened and seen by the recipient (Viber and WhatsApp only). |
+| `seen` | The message was opened and seen by the recipient (Viber, RCS, WhatsApp, and push notifications). For push notifications, your app reports it with `POST /push/status`. |
+| `clicked` | The recipient tapped the push notification. Your app reports it with `POST /push/status`. |
 
 <Warning>
   A `rejected` result means the message was never dispatched to the carrier. Check your account credit balance and verify the recipient's phone number format before retrying.
@@ -50,15 +51,18 @@ Each state of a sent message has a numeric status code (`status_code`). The tabl
 | --- | --- | --- | --- |
 | `200` | `sent` | — | The carrier accepted the message for delivery. |
 | `201` | `delivered` | — | The recipient's device confirmed that it received the message. |
-| `202` | `seen` | — | The recipient opened the message (Viber and WhatsApp only). |
-| `300` | `failed` | — | A technical failure occurred while sending the message. |
+| `202` | `seen` | — | The recipient opened the message (Viber, RCS, WhatsApp, and push notifications). |
+| `203` | `clicked` | — | The recipient tapped the push notification. |
+| `300` | `failed` | some channels only | A technical failure occurred while sending the message. See [Failure reason for the failed result](#failure-reason-for-the-failed-result) for when `result_info` carries the reason. |
 | `301` | `undelivered` | — | The carrier couldn't deliver the message to the recipient's device. |
 | `302` | `rejected` | `[302] Invalid number` | The phone number is invalid. Check the [phone number format](/reference/phone-numbers). |
-| `303` | `rejected` | `[303] Rejected destination` | Sending to this destination isn't allowed, for example because the number isn't on your allowed list. |
-| `304` | `rejected` | `[304] Blacklisted / opted-out` | The recipient is on your blacklist or has opted out. |
+| `303` | `rejected` | `[303] Rejected destination` | Sending to this destination isn't allowed, or the API key's [destination restriction](/authentication#destination-restriction) forbids it. |
+| `304` | `rejected` | `[304] Blacklisted` | The recipient is on your blacklist or has opted out. |
 | `305` | `rejected` | `[305] Invalid message` | The message itself is invalid. Check its text and parameters. |
-| `306` | `rejected` | `[306] Max messages per recipient reached` | You reached the maximum number of messages for this recipient, for example by sending too many identical messages to the same number. |
+| `306` | `rejected` | `[306] Reached max messages per recipient in short period of time` | You sent too many messages to the same recipient in a short time, for example by sending the same message to the same number repeatedly. |
 | `307` | `rejected` | `[307] Insufficient credit` | Your credit ran out before the message was sent. See [Credit and billing](/concepts/credit-billing). |
+| `308` | `rejected` | `[308] Blocked request origin` | The request came from a blocked IP address. |
+| `309` | `rejected` | `[309] Not approved` | The message was waiting for approval and wasn't approved. |
 
 A dash (—) means SmsManager doesn't fill in `result_info` for that status.
 
@@ -68,13 +72,25 @@ A dash (—) means SmsManager doesn't fill in `result_info` for that status.
 
 The [REST API](/api-reference/rest/overview) `GET /message` endpoint returns the same codes: the sending status in `status_code` and the delivery status in `delivery_code`. Don't confuse these codes with the [HTTP/XML API error codes](/api-reference/xml-api/errors), which use their own numbering.
 
-### Values from the channel provider
+### Message waiting for approval (101)
 
-Besides the values in the table, `result_info` can carry an error returned by the channel provider, mainly WhatsApp. These values use the `[code] Description` format, but either part can be missing:
+The `status_code` field in the `GET /message` response can also be `101`. The message is then waiting for approval before it is sent. The reason is in the `status_info` field, for example `[101] Waiting for approval (link_limited)`. No webhook is sent for this status. One arrives after the decision: `sent` once the message is approved, or `rejected` with `[309] Not approved`.
+
+### Failure reason for the failed result
+
+For the `failed` result, SmsManager fills in `result_info` in two cases only:
+
+- **WhatsApp, Facebook Messenger, and push notifications.** These channels send from your own account with the provider. `result_info` carries the error the provider reported for your account.
+- **`TTL expired`.** The flow step didn't reach the status in `ttl_condition` before its `ttl` expired.
+
+For the other channels (SMS, Viber, RCS), no `result_info` is sent with `failed`.
+
+Provider values use the `[code] Description` format, but either part can be missing:
 
 | `result_info` value | What it means |
 | --- | --- |
 | `[131042] There was an error related to your payment method` | A WhatsApp payment issue prevented delivery. |
+| `[10/2018278] Outside of the 24 hour messaging window, use a message tag` | A Facebook Messenger message was sent outside the 24-hour window without the `tag` field. |
 | `[368]` | A code-only value with no description. |
 | `Unauthorized error` | A description-only value indicating an authorization failure. |
 

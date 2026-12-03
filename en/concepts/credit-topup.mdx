@@ -1,7 +1,7 @@
 ---
 title: "Topping up credit"
 sidebarTitle: "Topping up credit"
-description: "How to top up SmsManager credit by bank transfer or payment card, how to set up automatic top-up, and how to switch to monthly invoicing (postpaid)."
+description: "How to top up SmsManager credit by bank transfer or payment card, how to set up, check, and turn off automatic top-up, and how to switch to monthly invoicing (postpaid)."
 ---
 
 You can top up credit by **online bank transfer** or **payment card**. If you send larger volumes, you can automate top-ups or switch to monthly invoicing.
@@ -57,7 +57,7 @@ You can also top up credit online with a payment card. For new accounts, you may
 
 ## Automatic top-up by payment card
 
-If you don't want to monitor and top up credit manually, set up automatic top-up. Your credit is topped up to 100 % of the original amount whenever it drops below 10 %.
+If you don't want to monitor and top up credit manually, set up automatic top-up. Whenever your credit drops below 10 % of the topped-up amount, the same card is charged the same amount again.
 
 <Steps>
   <Step title="Top up credit and enable automatic top-up">
@@ -71,11 +71,59 @@ If you don't want to monitor and top up credit manually, set up automatic top-up
 
 You cannot change the 10 % threshold manually. If you want credit to be topped up sooner, increase the top-up amount. For example, with a top-up of CZK 5,000, the next top-up happens whenever credit drops below CZK 500.
 
+The card is charged at most once a day. Days are counted in UTC.
+
+### Status and turning off via the API
+
+`GET /credit/recurring` returns the automatic top-up settings of your account.
+
+```bash Request
+curl https://rest-api.smsmngr.com/v1/credit/recurring \
+  -H "x-api-key: YOUR_API_KEY"
+```
+
+```json Response
+{
+  "success": true,
+  "recurring": {
+    "status": "active",
+    "amount": 1000,
+    "currency": "czk",
+    "threshold": 100,
+    "created": "2026-11-01 10:00:00",
+    "last_topup": "2026-11-04"
+  }
+}
+```
+
+The `status` field has one of these values:
+
+- **`none`** — no card is saved, and automatic top-up is off. The response then contains only `status`.
+- **`active`** — the card is charged when credit drops below `threshold`.
+- **`failed`** — charging stopped after repeatedly refused payments. To restore it, pay for credit by card again and choose automatic top-up.
+
+The `amount` field is the credit added by each top-up, without VAT. The `threshold` field is the credit level without VAT below which the card is charged. It is always 10 % of `amount`. The `last_topup` field is the date of the last automatic charge in UTC. It is empty if there hasn't been one yet.
+
+You turn automatic top-up off with `POST /credit/recurring` and the `enable` field set to `false`:
+
+```bash Turn off automatic top-up
+curl -X POST https://rest-api.smsmngr.com/v1/credit/recurring \
+  -H "x-api-key: YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"enable": false}'
+```
+
+Turning it off forgets the saved card. The response returns the settings with `status: none`.
+
+<Note>
+  Through the API, you can only read automatic top-up and turn it off. You can turn it on only by paying by card online, as described in the steps above. A key with the `api` scope can't change settings and gets `403`. A shared child key (`shared: true`) works with the parent account's automatic top-up.
+</Note>
+
 ---
 
 ## Monthly invoicing (postpaid)
 
-If you send more messages, or topping up by transfer or card is impractical for you, you can switch to a **postpaid** account. You then pay for sent messages based on a monthly invoice.
+If you send more messages, or topping up by transfer or card is impractical for you, you can switch to a **postpaid** account. You then pay for sent messages based on a monthly invoice. You also pay the fees for paid services ordered with `POST /credit/order` by invoice. You therefore don't need credit to order them. See the [Ordering senders and numbers](/guides/order-services) guide for the steps.
 
 <Steps>
   <Step title="Submit a request">

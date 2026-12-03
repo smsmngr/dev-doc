@@ -17,7 +17,7 @@ SmsManager zprávu uloží a odešle ji v určený čas. API ihned odpoví s `me
 **Důležité:** hodnota `datetime` musí být vždy v **UTC**. Pokud vaše aplikace pracuje v lokálním časovém pásmu, před sestavením požadavku převeďte do UTC. Například 10:00 pražského času (UTC\+2 v létě) je `08:00:00Z`.
 
 <Note>
-  Plánování je k dispozici na všech kanálech — SMS, Viber a WhatsApp. Pole `datetime` je v kořeni objektu zprávy, ne uvnitř `flow`.
+  Plánování je k dispozici na všech kanálech, včetně push notifikací a Facebook Messengeru. Pole `datetime` je v kořeni objektu zprávy, ne uvnitř `flow`.
 </Note>
 
 ## Doručovací časová okna (`delivery_time`)

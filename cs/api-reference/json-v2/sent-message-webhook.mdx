@@ -12,6 +12,10 @@ Cíl nastavíte buď pro každou zprávu (polem `callback`), nebo na úrovni ú�
   Webhook payloady jsou vždy pole. I doručení jediné události je zabaleno v `[...]` a SmsManager může více událostí sloučit do jednoho POST. Zajistěte, aby váš handler procházel každou položku pole, a vždy vracejte `HTTP 200` jako potvrzení přijetí.
 </Tip>
 
+<Note>
+  Každý požadavek nese hlavičku `X-Request-Id` s identifikátorem doručení. Má-li váš API klíč podpisové tajemství, nese i hlavičku `X-Request-Signature`: HMAC-SHA256 surového těla požadavku s klíčem `callback_secret`, zapsaný jako 64 malých hexadecimálních znaků. Výpočet a ověření popisuje koncept [Doručování webhooků](/concepts/webhook-delivery#podpis-požadavku-x-request-signature).
+</Note>
+
 ## Reference polí
 
 <ResponseField name="request_id" type="string">
@@ -27,7 +31,7 @@ Cíl nastavíte buď pro každou zprávu (polem `callback`), nebo na úrovni ú�
 </ResponseField>
 
 <ResponseField name="gateway" type="string">
-  Kanál, který doručil (nebo se pokoušel doručit) zprávu. Jedna z: `sms`, `viber`, `whatsapp_text`, `whatsapp_template`, `rcs`.
+  Kanál, který doručil (nebo se pokoušel doručit) zprávu. Jedna z: `sms`, `viber`, `whatsapp_text`, `whatsapp_template`, `rcs`, `push` (push notifikace), `fbm` (Facebook Messenger).
 </ResponseField>
 
 <ResponseField name="timestamp" type="integer">
@@ -66,14 +70,17 @@ Cíl nastavíte buď pro každou zprávu (polem `callback`), nebo na úrovni ú�
   | `sending` | Zpráva je přenášena operátorovi. |
   | `sent` | Zpráva byla přijata operátorem. |
   | `delivered` | Operátor potvrdil doručení na zařízení příjemce. |
-  | `seen` | Příjemce zprávu otevřel (pouze Viber / WhatsApp). |
+  | `seen` | Příjemce zprávu otevřel (Viber, WhatsApp, RCS a push notifikace). |
+  | `clicked` | Příjemce na push notifikaci klepl. |
   | `undelivered` | Doručení selhalo po odeslání zprávy. |
   | `rejected` | Zpráva byla odmítnuta před odesláním (např. neplatné číslo, nedostatečný kredit). |
   | `failed` | Došlo k neočekávané chybě. |
+
+  U push notifikací se `delivered`, `seen` a `clicked` posílají, jen když je vaše aplikace nahlásí přes `POST /push/status`. Facebook Messenger hlásí `sent`, `delivered` a `failed`. Přečtení zprávy nehlásí.
 </ResponseField>
 
 <ResponseField name="result_info" type="string">
-  Nepovinné — pole může chybět nebo být prázdné. Doplňující informace k výsledku ve formátu `[kód] Popis`. SmsManager ho vyplňuje u zamítnutých zpráv, například `"[307] Insufficient credit"`. Může obsahovat i chybu od poskytovatele kanálu, například `"[131042] There was an error related to your payment method"`. Úplný seznam hodnot najdete v [přehledu chyb](/reference/errors).
+  Nepovinné — pole může chybět nebo být prázdné. Doplňující informace k výsledku, obvykle ve formátu `[kód] Popis`. U `rejected` ho vyplňuje SmsManager, například `"[307] Insufficient credit"`. U `failed` obsahuje popis chyby jen u WhatsAppu, Facebook Messengeru a push notifikací, například `"[131042] There was an error related to your payment method"`. Jde o chybu nahlášenou pro váš vlastní účet u poskytovatele kanálu. Krok flow, kterému vypršelo TTL, má hodnotu `"TTL expired"`. U SMS, Viberu a RCS se `result_info` u `failed` neposílá. U ostatních výsledků se neposílá vůbec. Úplný seznam hodnot najdete v [přehledu chyb](/reference/errors).
 </ResponseField>
 
 <ResponseField name="sms" type="object">
@@ -111,15 +118,49 @@ Cíl nastavíte buď pro každou zprávu (polem `callback`), nebo na úrovni ú�
 </ResponseField>
 
 <ResponseField name="viber" type="object">
-  Přítomné, když `gateway` je `viber`. Obsahuje stejná podpole jako objekt `sms`: `sender`, `country`, `operator`, `price_czk`, `price_eur`, `count`.
+  Přítomné, když `gateway` je `viber`. Obsahuje podpole `sender`, `country`, `operator`, `price_czk`, `price_eur` a `count` (vždy `1`).
 </ResponseField>
 
 <ResponseField name="whatsapp_template" type="object">
-  Přítomné, když `gateway` je `whatsapp_template`. Obsahuje stejná podpole jako objekt `sms`.
+  Přítomné, když `gateway` je `whatsapp_template`. Obsahuje stejná podpole jako objekt `viber`.
 </ResponseField>
 
-<ResponseField name="whatsapp_body" type="object">
-  Přítomné, když `gateway` je `whatsapp_text`. Obsahuje stejná podpole jako objekt `sms`.
+<ResponseField name="whatsapp_text" type="object">
+  Přítomné, když `gateway` je `whatsapp_text`. Obsahuje stejná podpole jako objekt `viber`.
+</ResponseField>
+
+<ResponseField name="rcs" type="object">
+  Přítomné, když `gateway` je `rcs`. Obsahuje stejná podpole jako objekt `viber`.
+</ResponseField>
+
+<ResponseField name="fbm" type="object">
+  Přítomné, když `gateway` je `fbm`. Obsahuje `sender` (ID facebookové stránky, ze které zpráva odešla), `price_czk`, `price_eur` a `count` (vždy `1`).
+</ResponseField>
+
+<ResponseField name="push" type="object">
+  Přítomné, když `gateway` je `push`.
+
+  <Expandable title="pole push">
+    <ResponseField name="sender" type="string">
+      Push odesílatel (aplikace), ze kterého notifikace odešla.
+    </ResponseField>
+
+    <ResponseField name="price_czk" type="number">
+      Cena této zprávy v českých korunách (CZK).
+    </ResponseField>
+
+    <ResponseField name="price_eur" type="number">
+      Cena této zprávy v Eurech (EUR).
+    </ResponseField>
+
+    <ResponseField name="count" type="integer">
+      Počet účtovaných zpráv, vždy `1`.
+    </ResponseField>
+
+    <ResponseField name="invalid_devices" type="object[]">
+      Push tokeny, které push služba odmítla jako již neplatné, například po odinstalování aplikace nebo po vypršení odběru. Odeberte je ze svého backendu. Pole se posílá, jen když takové tokeny existují. Každá položka obsahuje `platform` (`fcm`, `apns` nebo `webpush`) a `token`.
+    </ResponseField>
+  </Expandable>
 </ResponseField>
 
 ## Příkladový payload
@@ -139,7 +180,6 @@ Cíl nastavíte buď pro každou zprávu (polem `callback`), nebo na úrovni ú�
       "phone_number": "420777123456"
     },
     "result": "delivered",
-    "result_info": "[0] Delivered",
     "sms": {
       "gateway": "high",
       "sender": "MujSender",
@@ -148,6 +188,36 @@ Cíl nastavíte buď pro každou zprávu (polem `callback`), nebo na úrovni ú�
       "price_czk": 0.85,
       "price_eur": 0.034,
       "count": 1
+    }
+  }
+]
+```
+
+Push notifikace s tokenem, který push služba odmítla jako neplatný:
+
+```json
+[
+  {
+    "request_id": "bc36f3d1-d284-463a-921b-a3560c154649",
+    "message_id": "e27ff0ac-87b5-4e1d-b644-5fc6029e2a11",
+    "gateway": "push",
+    "timestamp": 1700000000,
+    "type": "outgoing",
+    "to": {
+      "phone_number": "420777123456"
+    },
+    "result": "sent",
+    "push": {
+      "sender": "com.example.app",
+      "price_czk": 0.1,
+      "price_eur": 0.004,
+      "count": 1,
+      "invalid_devices": [
+        {
+          "platform": "apns",
+          "token": "740f4707bebcf74f9b7c25d48e3358945f6aa01da5ddb387462c7eaf61bb78ad"
+        }
+      ]
     }
   }
 ]

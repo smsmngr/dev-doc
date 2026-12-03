@@ -14,6 +14,8 @@ SmsManager looks for the sender of each flow step in this order:
 2. **The `sender` at the request root.** It applies to every flow step that has no `sender` of its own.
 3. **The account's `default_sender`.** It is used when you set `sender` at neither level.
 
+The `push` step is an exception. Always set its `sender` directly in the step — neither the root `sender` nor `default_sender` is used for `push`.
+
 Without a `flow` field, the message is sent as a single `sms` step. A root `sender` is then all you need:
 
 ```json Request body
@@ -36,8 +38,10 @@ The `sender` value must be valid for the channel of the step it applies to:
 | `viber` | A name or number registered for Viber Business Messages. |
 | `whatsapp_text`, `whatsapp_template` | The Phone Number ID of your WhatsApp number. |
 | `rcs` | An RCS agent registered for your account. |
+| `push` | A push sender — the app you uploaded push notification credentials for, for example `com.example.app`. |
+| `fbm` | The ID of a Facebook page registered for your account (digits only). |
 
-On every channel, you can use a [sender alias](#sender-alias) instead of a specific value.
+On channels addressed by phone number (`sms`, `viber`, `whatsapp_text`, `whatsapp_template`, `rcs`), you can use a [sender alias](#sender-alias) instead of a specific value.
 
 A step whose channel doesn't have that value registered ignores it. If you combine channels with different senders, override the root `sender` in the relevant step:
 

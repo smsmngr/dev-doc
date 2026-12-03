@@ -64,6 +64,38 @@ When creating a sub-key you can configure:
   An AI assistant connected through the [MCP server](/ai/mcp-server) can create a sub-key for a new integration for you (the `create_child_apikey` tool) — without ever seeing the workspace's primary key. Code generated with the [AI skills](/ai/skills) reads the key from the `SMSMANAGER_API_KEY` environment variable, in line with the best practices below.
 </Tip>
 
+### Listing child keys
+
+`GET /apikey/list` lists the child keys the calling key created. By default, it returns only the keys themselves.
+
+With the `show=detail` parameter, it returns an object with the full settings for each child key. It includes the note, scope, blocking, senders, callback URL, IP whitelist, and destination restriction. These are the same fields as in `GET /apikey/me`, except for the `callback_secret` signing secret.
+
+```bash List child keys with their settings
+curl "https://rest-api.smsmngr.com/v1/apikey/list?show=detail" \
+  -H "x-api-key: YOUR_API_KEY"
+```
+
+```json Response (excerpt)
+{
+  "success": true,
+  "list": [
+    {
+      "apikey": "cD4xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx40",
+      "note": "eshop CZ",
+      "default_callback_url": "https://example.com/hook",
+      "scope": "api",
+      "is_blocked": 0,
+      "default_sender": "MyBrand",
+      "whitelist_ip": [],
+      "destination_filter": { "mode": "allow", "prefixes": ["420"] },
+      "currency": "czk"
+    }
+  ]
+}
+```
+
+Any `show` value other than `detail` returns `400`.
+
 ### Updating a key and its child keys
 
 You change a key's settings with `POST /apikey/update`. All fields are optional, and only the fields you send change. A `null` value (or an empty string) clears a setting. A request with no recognised setting returns `400`.
@@ -74,6 +106,7 @@ A top-level (parent) key updates its child keys with the same endpoint. Put the 
 
 - **`scope`** — the child key's permission scope (`full`, `rest-api`, or `api`),
 - **`disable`** — `1` blocks the child key, `0` unblocks it,
+- **`destination_filter`** — the child key's destination restriction, see [Destination restriction](#destination-restriction),
 - every other setting, such as `note`, `default_callback_url`, `default_sender`, or `whitelist_ip`.
 
 The settings behave exactly as if the child key updated itself. For example, `default_sender` is checked against the child key's senders. This also works for child keys with the `api` scope, which can't call `/apikey/update` themselves.
@@ -89,12 +122,22 @@ curl -X POST https://rest-api.smsmngr.com/v1/apikey/update \
 ```
 
 <Note>
-  The `scope` and `disable` fields are accepted only together with `apikey`. A key can never change its own scope or its own blocking.
+  The `scope`, `disable`, and `destination_filter` fields are accepted only together with `apikey`. A key can never change its own scope, its own blocking, or its own destination restriction.
 </Note>
 
 <Warning>
   The `POST /apikey/change` endpoint is deprecated. It keeps working for existing integrations, but use `POST /apikey/update` with the `apikey` field in new ones.
 </Warning>
+
+### Webhook signing secret
+
+SmsManager signs webhooks with your API key's secret and sends the signature in the `X-Request-Signature` header. SmsManager always generates the secret. You can't set a value of your own.
+
+- The secret is created automatically when you save a `default_callback_url` with `POST /apikey/update`. If you later save a different URL, a new secret is generated.
+- `"default_callback_secret": null` generates a new secret. Delivery reports for messages sent before the change still arrive signed with the previous secret.
+- `"default_callback_secret": ""` turns signing off.
+
+Each key has its own secret. A child key doesn't inherit it from its parent. `GET /apikey/me` returns the current secret in the `callback_secret` field. To learn how the signature is computed and how to verify it, see [Webhook delivery](/concepts/webhook-delivery).
 
 ## IP whitelist
 
@@ -122,6 +165,42 @@ The whitelist can have at most 50 entries. Each entry can be at most 100 charact
 
 To remove the restriction, set `null` or an empty array `[]`. `GET /apikey/me` returns the current whitelist in the `whitelist_ip` field. To set a child key's whitelist, send the same request with the `apikey` field added.
 
+## Destination restriction
+
+You can restrict which numbers a child key may send to. The parent key sets the restriction with the `destination_filter` field via `POST /apikey/update`, together with the `apikey` field. It works with number prefixes and has two modes:
+
+- **`allow`** — the key sends only to numbers that start with one of the listed prefixes,
+- **`block`** — the key sends to every number except those that start with one of the listed prefixes.
+
+You can't combine the two modes.
+
+```bash Allow a child key to send only to Czechia and Slovakia
+curl -X POST https://rest-api.smsmngr.com/v1/apikey/update \
+  -H "x-api-key: YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "apikey": "CHILD_API_KEY",
+    "destination_filter": {
+      "mode": "allow",
+      "prefixes": ["420", "421"]
+    }
+  }'
+```
+
+Enter prefixes in international format, for example `420` for Czechia or `4207` for part of a numbering range. Each prefix is 1–15 digits long. SmsManager removes a leading `+` or `00`. The list can have at most 50 prefixes.
+
+The restriction applies to every channel that addresses the recipient by phone number.
+
+<Warning>
+  A message to a number outside the restriction is **not sent**. SmsManager rejects it with status `303` (`Rejected destination`) and doesn't charge for it. The other recipients of the same request are sent normally.
+</Warning>
+
+To remove the restriction, set `null`. `GET /apikey/me` and `GET /apikey/list?show=detail` return the current restriction in the `destination_filter` field. A `null` value means the key isn't restricted.
+
+<Note>
+  A key can't change or remove its own destination restriction. SmsManager support sets the restriction of a top-level key.
+</Note>
+
 ## Security best practices
 
 Follow these guidelines to keep your API keys and your users' data safe:
@@ -130,6 +209,7 @@ Follow these guidelines to keep your API keys and your users' data safe:
 - **Use environment variables** — load keys from environment variables or a secrets manager (e.g. AWS Secrets Manager, HashiCorp Vault) rather than committing them to source control
 - **Rotate keys if compromised** — if you suspect a key has been leaked, create a new one immediately via [app.smsmanager.com/app/developers](https://app.smsmanager.com/app/developers/) or the REST API, update your integrations, and delete the old key
 - **Restrict sending to your servers** — set an [IP whitelist](#ip-whitelist) so the key sends only from addresses you know
+- **Restrict the destinations of child keys** — set a [destination restriction](#destination-restriction) so an integration sends only to the countries it should
 - **Use sub-keys per integration** — assign a dedicated sub-key to each service or environment (production, staging, etc.) so you can revoke a single key without disrupting everything else
 
 ## Authentication errors
