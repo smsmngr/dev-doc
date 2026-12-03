@@ -12,7 +12,7 @@ SmsManager sends three types of webhook events:
 
 <CardGroup cols={1}>
   <Card title="sentMessage" icon="paper-plane">
-    Fired whenever the delivery status of an outbound message changes. You may receive multiple events per message as it moves through the delivery pipeline — for example, first `sent`, then `delivered`. Status values include: `sending`, `sent`, `delivered`, `undelivered`, `rejected`, `failed`, and `seen` (Viber/WhatsApp only).
+    Fired whenever the delivery status of an outbound message changes. You may receive multiple events per message as it moves through the delivery pipeline — for example, first `sent`, then `delivered`. Status values include: `sending`, `sent`, `delivered`, `undelivered`, `rejected`, `failed`, `seen`, and `clicked`.
   </Card>
 
   <Card title="incomingReplyMessage" icon="reply">
@@ -51,9 +51,28 @@ curl -X POST https://rest-api.smsmngr.com/v1/apikey/update \
   }'
 ```
 
+When you save `default_callback_url`, SmsManager sends a verification request to the address: an unsigned `POST` with the body `[]`. The URL is saved only if your endpoint responds with a `2xx` status within 5 seconds. For details, see [Webhook delivery](/concepts/webhook-delivery#verification-request-when-you-save-a-url).
+
 <Tip>
   Use an account-wide default during development so you capture events from all test messages without having to set `callback` on each request.
 </Tip>
+
+---
+
+## Verifying the signature
+
+Saving `default_callback_url` creates a signing secret for your API key. SmsManager signs webhooks with it and sends the signature in the `X-Request-Signature` header. The signature tells you that SmsManager sent the request and that its body wasn't changed on the way.
+
+1. Read the secret with `GET /apikey/me` from the `me.callback_secret` field.
+2. Compute the HMAC-SHA256 of the received body with the secret as the key. Compute it over the raw body bytes, before you parse the JSON.
+3. Compare the result, written as 64 lowercase hexadecimal characters, with the `X-Request-Signature` header.
+4. If the values differ, reject the request, for example with a `401` status.
+
+```text
+X-Request-Signature = hex( HMAC-SHA256( callback_secret, raw_request_body ) )
+```
+
+For ready-made examples in Node.js, PHP, and Python, check values, and the rules for changing the secret, see [Webhook delivery](/concepts/webhook-delivery#request-signature-x-request-signature).
 
 ---
 
@@ -87,14 +106,19 @@ SmsManager posts an **array** of event objects to your callback URL. Multiple de
 ]
 ```
 
-The channel-specific object (`sms`, `viber`, `whatsapp_template`, or `whatsapp_body`) varies by the `gateway` value:
+The channel-specific object has the same key as the `gateway` value:
 
-| `gateway` value | Channel object key | Notable fields |
+| `gateway` value | Channel object key | Fields |
 | --- | --- | --- |
-| `sms` | `sms` | `sender`, `country` (MCC), `operator` (MNC), `price_czk`, `price_eur`, `count` (segments) |
-| `viber` | `viber` | `sender`, `country`, `operator`, `price_czk`, `price_eur` |
-| `whatsapp_template` | `whatsapp_template` | `sender`, `country`, `operator`, `price_czk`, `price_eur` |
-| `whatsapp_text` | `whatsapp_body` | `sender`, `country`, `operator`, `price_czk`, `price_eur` |
+| `sms` | `sms` | `gateway`, `sender`, `country` (MCC), `operator` (MNC), `price_czk`, `price_eur`, `count` (segments) |
+| `viber` | `viber` | `sender`, `country`, `operator`, `price_czk`, `price_eur`, `count` |
+| `whatsapp_template` | `whatsapp_template` | `sender`, `country`, `operator`, `price_czk`, `price_eur`, `count` |
+| `whatsapp_text` | `whatsapp_text` | `sender`, `country`, `operator`, `price_czk`, `price_eur`, `count` |
+| `rcs` | `rcs` | `sender`, `country`, `operator`, `price_czk`, `price_eur`, `count` |
+| `fbm` | `fbm` | `sender` (Facebook page ID), `price_czk`, `price_eur`, `count` |
+| `push` | `push` | `sender` (app), `price_czk`, `price_eur`, `count`, `invalid_devices` |
+
+For channels other than SMS, `count` is always `1`. The `invalid_devices` field lists push tokens that the push service rejected as no longer valid. Remove them from your backend. The field is sent only when there are such tokens. For sending, see the [Sending push notifications](/guides/send-push) and [Facebook Messenger and Instagram](/guides/send-messenger) guides.
 
 ---
 
@@ -149,7 +173,9 @@ rejected   (validation or routing failure — message never left SmsManager)
 failed     (carrier-level failure)
 ```
 
-For Viber and WhatsApp, you may also receive a `seen` event when the recipient opens the message.
+For Viber, WhatsApp, and RCS, you may also receive a `seen` event when the recipient opens the message.
+
+For push notifications, the `delivered`, `seen`, and `clicked` statuses arrive only when your app reports them through `POST /push/status`. A reported `read` arrives as `seen`. Facebook Messenger reports `sent` and `delivered`, and `failed` on an error. It doesn't report that a message was read (`seen`).
 
 <Note>
   Your webhook handler must be idempotent — SmsManager may deliver the same event more than once in rare cases (network retries). Use `message_id` \+ `result` as a deduplication key.
@@ -192,15 +218,56 @@ For Viber and WhatsApp, you may also receive a `seen` event when the recipient o
 ]
 ```
 
-For incoming events, the `gateway` field is `sms`, `viber`, `whatsapp`, or `rcs`.
+For incoming events, the `gateway` field is `sms`, `viber`, `whatsapp`, `rcs`, `fbm`, or `instagram`.
 
 <Tip>
   You can respond to replies automatically. With the `params._incoming` object, you set up auto-replies by keyword or button for a message, plus a separate `callback` for its incoming events. For the setup, see [Auto-replies and incoming handling](/guides/auto-replies).
 </Tip>
 
+### Messages from Messenger and Instagram
+
+Messages from Facebook Messenger have `gateway: fbm`, and Instagram direct messages have `gateway: instagram`. The sender isn't a phone number:
+
+| Field | Messenger (`fbm`) | Instagram (`instagram`) |
+| --- | --- | --- |
+| `sender` | The user ID valid for your page (PSID) | The user ID valid for your account (IGSID) |
+| `recipient` | Your Facebook page ID | Your Instagram account ID |
+| Detail object | `fbm` | `instagram` |
+
+The `fbm` or `instagram` object is empty for a plain text message. Otherwise it describes what the user did:
+
+| Field | Description |
+| --- | --- |
+| `reply` | The kind of interaction: `quick_reply` (a quick reply tap), `postback` (a button tap), or `reaction` (a reaction to a message). |
+| `button` | The tapped button: `payload` and `text` for a quick reply, `payload` and `title` for a button. |
+| `reaction` | The reaction: the `message_id` of the message the user reacted to, and the `emoji`. |
+| `context_message_id` | The ID of the message the user is replying to. |
+| `reply_to_story` | The Instagram story the user is replying to (`id`, `url`). |
+| `attachments` | All attachments of the message, if it has more than one. The first one is also in `media`. |
+| `unsupported_type` | An attachment type SmsManager doesn't support, for example `share`, `story_mention`, `ig_reel`, or `fallback`. |
+
+```json incomingMessage from Instagram
+[
+  {
+    "gateway": "instagram",
+    "timestamp": 1700000000,
+    "type": "incoming",
+    "sender": "5550001112223334",
+    "recipient": "17841400000000001",
+    "body": "M",
+    "instagram": {
+      "reply": "quick_reply",
+      "button": { "payload": "SIZE_M", "text": "M" }
+    }
+  }
+]
+```
+
+To register a page or an account and to reply to messages, see the [Facebook Messenger and Instagram](/guides/send-messenger) guide.
+
 ### Incoming messages with media
 
-When a customer sends you an attachment over WhatsApp or RCS, the event includes an optional `media` object. The attachment can be an image, video, audio, document, sticker, shared location, or contact cards. SmsManager stores the file at a persistent public URL in the `url` field. The media caption arrives in `media.caption` and, if the message has no other text, also in `body`.
+When a customer sends you an attachment over WhatsApp, RCS, Messenger, or Instagram, the event includes an optional `media` object. The attachment can be an image, video, audio, document, sticker, shared location, or contact cards. SmsManager stores the file at a persistent public URL in the `url` field. The media caption arrives in `media.caption` and, if the message has no other text, also in `body`.
 
 ```json incomingMessage with media
 [
@@ -249,12 +316,17 @@ Before you download the file, check that `url` is set. If it's missing, `error` 
 - **Log raw webhook payloads.** Store the raw JSON body alongside your processed data so you can replay events during debugging without relying on SmsManager's retry window.
 - **Validate `message_id` against your records.** Ignore events for message IDs you don't recognise — this protects against spoofed webhook requests.
 - **Use HTTPS.** Always expose your webhook endpoint over HTTPS to protect message content and delivery metadata in transit.
+- **Verify the signature.** The `X-Request-Signature` header confirms that SmsManager sent the request and that its body wasn't changed. For the steps, see [Verifying the signature](#verifying-the-signature).
 
 ---
 
 ## `result_info` codes
 
-The `result_info` field is optional — it can be missing or empty. When present, it gives more detail about the result in the format `[code] Description`. SmsManager fills it in for rejected messages, for example `[302] Invalid number` or `[307] Insufficient credit`. It can also carry an error from the channel provider, such as a WhatsApp error code.
+The `result_info` field is optional — it can be missing or empty. When present, it gives more detail about the result, usually in the format `[code] Description`.
+
+- For rejected messages (`result: rejected`), SmsManager fills it in, for example `[302] Invalid number` or `[307] Insufficient credit`.
+- For failures (`result: failed`), it carries an error description only for WhatsApp, Facebook Messenger, and push notifications. It's the error the channel provider reported for your own account. A flow step whose TTL expired has the value `TTL expired`. For SMS, Viber, and RCS, `result_info` isn't sent with `failed`.
+- For the other results, `result_info` isn't sent.
 
 For every status code and `result_info` value, see [Errors](/reference/errors).
 
@@ -267,7 +339,9 @@ Use `result` (the machine-readable enum) in your application logic, and `result_
 ```bash What SmsManager sends to your callback URL
 POST https://yourapp.com/webhooks/sms HTTP/1.1
 Content-Type: application/json
-User-Agent: SmsManager-Webhook/1.0
+User-Agent: SmsManager (https://smsmanager.com)
+X-Request-Id: ce6bb736-2d29-f5b6-9aa2-846f87306658
+X-Request-Signature: b797b0d9eef705cff6ea96c2df07bd9491c40c09fc77fef2509982a927659e67
 
 [
   {
@@ -291,6 +365,8 @@ User-Agent: SmsManager-Webhook/1.0
   }
 ]
 ```
+
+The `X-Request-Id` header identifies the delivery. The request carries the `X-Request-Signature` header only when your API key has a signing secret. The body actually arrives as JSON on a single line without spaces; it's expanded here for readability. The signature is computed over the bytes you actually receive, see [Verifying the signature](#verifying-the-signature). The values of both headers in this sample are only illustrative. For an example you can recompute, see [Webhook delivery](/concepts/webhook-delivery#check-values).
 
 ---
 

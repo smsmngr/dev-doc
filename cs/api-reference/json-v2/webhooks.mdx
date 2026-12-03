@@ -4,11 +4,15 @@ SmsManager posílá webhook události na váš server jako HTTP POST požadavky,
   Webhook payloady jsou vždy pole. I doručení jedné události je zabaleno v `[...]`. Ujistěte se, že váš handler prochází každou položku v poli.
 </Tip>
 
+<Note>
+  Každý požadavek nese hlavičku `X-Request-Id` s identifikátorem doručení. Má-li váš API klíč podpisové tajemství, nese i hlavičku `X-Request-Signature`: HMAC-SHA256 surového těla požadavku s klíčem `callback_secret`, zapsaný jako 64 malých hexadecimálních znaků. Výpočet a ověření popisuje koncept [Doručování webhooků](/concepts/webhook-delivery#podpis-požadavku-x-request-signature).
+</Note>
+
 ## Souhrn webhook událostí
 
 | Název události | Trigger | Popis |
 | --- | --- | --- |
-| `sentMessage` | Stav odchozí zprávy se mění | Potvrzení doručení pro SMS, Viber, WhatsApp a RCS. Obvykle nejprve obdržíte stav `sent` a následně finální stav jako `delivered` nebo `undelivered`. |
+| `sentMessage` | Stav odchozí zprávy se mění | Potvrzení doručení pro SMS, Viber, WhatsApp, RCS, push notifikace a Facebook Messenger. Obvykle nejprve obdržíte stav `sent` a následně finální stav jako `delivered` nebo `undelivered`. |
 | `incomingReplyMessage` | Příjemce odpoví na jednu z vašich zpráv | Odpověď je propojena s vaší původní zprávou přes `request_id`, `message_id` a `payload`. |
 | `incomingMessage` | Dorazí nevyžádaná příchozí zpráva | Nová zpráva přijatá na jednom z vašich čísel, která není spojena s žádnou odchozí zprávou. |
 
@@ -33,7 +37,7 @@ SmsManager posílá událost `sentMessage` při každé změně stavu odchozí z
 </ResponseField>
 
 <ResponseField name="gateway" type="string">
-  Kanál, který doručil (nebo se pokoušel doručit) zprávu. Jedna z: `sms`, `viber`, `whatsapp_text`, `whatsapp_template`, `rcs`.
+  Kanál, který doručil (nebo se pokoušel doručit) zprávu. Jedna z: `sms`, `viber`, `whatsapp_text`, `whatsapp_template`, `rcs`, `push` (push notifikace), `fbm` (Facebook Messenger).
 </ResponseField>
 
 <ResponseField name="timestamp" type="integer">
@@ -72,14 +76,17 @@ SmsManager posílá událost `sentMessage` při každé změně stavu odchozí z
   | `sending` | Zpráva je přenášena operátorovi. |
   | `sent` | Zpráva byla přijata operátorem. |
   | `delivered` | Operátor potvrdil doručení na zařízení příjemce. |
-  | `seen` | Příjemce zprávu otevřel (pouze Viber / WhatsApp). |
+  | `seen` | Příjemce zprávu otevřel (Viber, WhatsApp, RCS a push notifikace). |
+  | `clicked` | Příjemce na push notifikaci klepl. |
   | `undelivered` | Doručení selhalo po odeslání zprávy. |
   | `rejected` | Zpráva byla odmítnuta před odesláním (např. neplatné číslo, nedostatečný kredit). |
   | `failed` | Došlo k neočekávané chybě. |
+
+  U push notifikací se `delivered`, `seen` a `clicked` posílají, jen když je vaše aplikace nahlásí přes `POST /push/status`. Facebook Messenger hlásí `sent`, `delivered` a `failed`. Přečtení zprávy nehlásí.
 </ResponseField>
 
 <ResponseField name="result_info" type="string">
-  Nepovinné — pole může chybět nebo být prázdné. Doplňující informace k výsledku ve formátu `[kód] Popis`. SmsManager ho vyplňuje u zamítnutých zpráv, například `"[307] Insufficient credit"`. Může obsahovat i chybu od poskytovatele kanálu, například `"[131042] There was an error related to your payment method"`. Úplný seznam hodnot najdete v [přehledu chyb](/reference/errors).
+  Nepovinné — pole může chybět nebo být prázdné. Doplňující informace k výsledku, obvykle ve formátu `[kód] Popis`. U `rejected` ho vyplňuje SmsManager, například `"[307] Insufficient credit"`. U `failed` obsahuje popis chyby jen u WhatsAppu, Facebook Messengeru a push notifikací, například `"[131042] There was an error related to your payment method"`. Jde o chybu nahlášenou pro váš vlastní účet u poskytovatele kanálu. Krok flow, kterému vypršelo TTL, má hodnotu `"TTL expired"`. U SMS, Viberu a RCS se `result_info` u `failed` neposílá. U ostatních výsledků se neposílá vůbec. Úplný seznam hodnot najdete v [přehledu chyb](/reference/errors).
 </ResponseField>
 
 <ResponseField name="sms" type="object">
@@ -117,15 +124,49 @@ SmsManager posílá událost `sentMessage` při každé změně stavu odchozí z
 </ResponseField>
 
 <ResponseField name="viber" type="object">
-  Přítomné, když `gateway` je `viber`. Obsahuje stejná podpole jako objekt `sms`: `sender`, `country`, `operator`, `price_czk`, `price_eur`, `count`.
+  Přítomné, když `gateway` je `viber`. Obsahuje podpole `sender`, `country`, `operator`, `price_czk`, `price_eur` a `count` (vždy `1`).
 </ResponseField>
 
 <ResponseField name="whatsapp_template" type="object">
-  Přítomné, když `gateway` je `whatsapp_template`. Obsahuje stejná podpole jako objekt `sms`.
+  Přítomné, když `gateway` je `whatsapp_template`. Obsahuje stejná podpole jako objekt `viber`.
 </ResponseField>
 
-<ResponseField name="whatsapp_body" type="object">
-  Přítomné, když `gateway` je `whatsapp_text`. Obsahuje stejná podpole jako objekt `sms`.
+<ResponseField name="whatsapp_text" type="object">
+  Přítomné, když `gateway` je `whatsapp_text`. Obsahuje stejná podpole jako objekt `viber`.
+</ResponseField>
+
+<ResponseField name="rcs" type="object">
+  Přítomné, když `gateway` je `rcs`. Obsahuje stejná podpole jako objekt `viber`.
+</ResponseField>
+
+<ResponseField name="fbm" type="object">
+  Přítomné, když `gateway` je `fbm`. Obsahuje `sender` (ID facebookové stránky, ze které zpráva odešla), `price_czk`, `price_eur` a `count` (vždy `1`).
+</ResponseField>
+
+<ResponseField name="push" type="object">
+  Přítomné, když `gateway` je `push`.
+
+  <Expandable title="pole push">
+    <ResponseField name="sender" type="string">
+      Push odesílatel (aplikace), ze kterého notifikace odešla.
+    </ResponseField>
+
+    <ResponseField name="price_czk" type="number">
+      Cena této zprávy v českých korunách (CZK).
+    </ResponseField>
+
+    <ResponseField name="price_eur" type="number">
+      Cena této zprávy v Eurech (EUR).
+    </ResponseField>
+
+    <ResponseField name="count" type="integer">
+      Počet účtovaných zpráv, vždy `1`.
+    </ResponseField>
+
+    <ResponseField name="invalid_devices" type="object[]">
+      Push tokeny, které push služba odmítla jako již neplatné, například po odinstalování aplikace nebo po vypršení odběru. Odeberte je ze svého backendu. Pole se posílá, jen když takové tokeny existují. Každá položka obsahuje `platform` (`fcm`, `apns` nebo `webpush`) a `token`.
+    </ResponseField>
+  </Expandable>
 </ResponseField>
 
 ### Příkladový payload
@@ -158,6 +199,36 @@ SmsManager posílá událost `sentMessage` při každé změně stavu odchozí z
 ]
 ```
 
+Push notifikace s tokenem, který push služba odmítla jako neplatný:
+
+```json
+[
+  {
+    "request_id": "bc36f3d1-d284-463a-921b-a3560c154649",
+    "message_id": "e27ff0ac-87b5-4e1d-b644-5fc6029e2a11",
+    "gateway": "push",
+    "timestamp": 1700000000,
+    "type": "outgoing",
+    "to": {
+      "phone_number": "420777123456"
+    },
+    "result": "sent",
+    "push": {
+      "sender": "com.example.app",
+      "price_czk": 0.1,
+      "price_eur": 0.004,
+      "count": 1,
+      "invalid_devices": [
+        {
+          "platform": "apns",
+          "token": "740f4707bebcf74f9b7c25d48e3358945f6aa01da5ddb387462c7eaf61bb78ad"
+        }
+      ]
+    }
+  }
+]
+```
+
 ---
 
 ## Událost incomingReplyMessage
@@ -183,7 +254,7 @@ SmsManager posílá událost `incomingReplyMessage`, když příjemce přímo od
 </ResponseField>
 
 <ResponseField name="gateway" type="string">
-  Kanál, na kterém odpověď přišla. Jedna z: `sms`, `viber`, `whatsapp`, `rcs`. Poznámka: pro WhatsApp je hodnota gateway vždy `whatsapp` — pro příchozí zprávy se nedělí na `whatsapp_text` nebo `whatsapp_template`.
+  Kanál, na kterém odpověď přišla. Jedna z: `sms`, `viber`, `whatsapp`, `rcs`, `fbm`, `instagram`. Poznámka: pro WhatsApp je hodnota gateway vždy `whatsapp` — pro příchozí zprávy se nedělí na `whatsapp_text` nebo `whatsapp_template`.
 </ResponseField>
 
 <ResponseField name="timestamp" type="integer">
@@ -195,11 +266,11 @@ SmsManager posílá událost `incomingReplyMessage`, když příjemce přímo od
 </ResponseField>
 
 <ResponseField name="sender" type="string">
-  Telefonní číslo osoby, která odpověděla. V některých zemích není plně podporováno zasílání alfanumerických odesílatelů.
+  Telefonní číslo osoby, která odpověděla. V některých zemích není plně podporováno zasílání alfanumerických odesílatelů. U `fbm` a `instagram` je zde ID uživatele.
 </ResponseField>
 
 <ResponseField name="recipient" type="string">
-  Číslo nebo ID odesílatele, které obdrželo odpověď (vaše virtuální číslo nebo jméno odesílatele).
+  Číslo nebo ID odesílatele, které obdrželo odpověď (vaše virtuální číslo nebo jméno odesílatele). U `fbm` je zde ID vaší facebookové stránky, u `instagram` ID vašeho účtu Instagramu.
 </ResponseField>
 
 <ResponseField name="body" type="string">
@@ -208,6 +279,14 @@ SmsManager posílá událost `incomingReplyMessage`, když příjemce přímo od
 
 <ResponseField name="media" type="object">
   Nepovinné. Příloha odpovědi, například obrázek, dokument nebo sdílená poloha. Posílá se jen tehdy, když zpráva médium obsahuje. Popis polí najdete v sekci [Objekt media](#objekt-media).
+</ResponseField>
+
+<ResponseField name="fbm" type="object">
+  Jen když `gateway` je `fbm`. Detail zprávy z Facebook Messengeru. Popis polí najdete v sekci [Objekty fbm a instagram](#objekty-fbm-a-instagram).
+</ResponseField>
+
+<ResponseField name="instagram" type="object">
+  Jen když `gateway` je `instagram`. Detail zprávy z Instagramu. Popis polí najdete v sekci [Objekty fbm a instagram](#objekty-fbm-a-instagram).
 </ResponseField>
 
 ### Příkladový payload
@@ -239,7 +318,7 @@ SmsManager posílá událost `incomingMessage`, když přijde nová příchozí 
 ### Reference polí
 
 <ResponseField name="gateway" type="string">
-  Kanál, na kterém zpráva přišla. Jedna z: `sms`, `viber`, `whatsapp`, `rcs`.
+  Kanál, na kterém zpráva přišla. Jedna z: `sms`, `viber`, `whatsapp`, `rcs`, `fbm`, `instagram`.
 </ResponseField>
 
 <ResponseField name="timestamp" type="integer">
@@ -251,11 +330,11 @@ SmsManager posílá událost `incomingMessage`, když přijde nová příchozí 
 </ResponseField>
 
 <ResponseField name="sender" type="string">
-  Telefonní číslo osoby, která zprávu poslala.
+  Telefonní číslo osoby, která zprávu poslala. U `fbm` a `instagram` je zde ID uživatele.
 </ResponseField>
 
 <ResponseField name="recipient" type="string">
-  Vaše číslo nebo ID odesílatele, které zprávu přijalo.
+  Vaše číslo nebo ID odesílatele, které zprávu přijalo. U `fbm` je zde ID vaší facebookové stránky, u `instagram` ID vašeho účtu Instagramu.
 </ResponseField>
 
 <ResponseField name="body" type="string">
@@ -264,6 +343,14 @@ SmsManager posílá událost `incomingMessage`, když přijde nová příchozí 
 
 <ResponseField name="media" type="object">
   Nepovinné. Příloha zprávy, například obrázek, dokument nebo sdílená poloha. Posílá se jen tehdy, když zpráva médium obsahuje. Popis polí najdete v sekci [Objekt media](#objekt-media).
+</ResponseField>
+
+<ResponseField name="fbm" type="object">
+  Jen když `gateway` je `fbm`. Detail zprávy z Facebook Messengeru. Popis polí najdete v sekci [Objekty fbm a instagram](#objekty-fbm-a-instagram).
+</ResponseField>
+
+<ResponseField name="instagram" type="object">
+  Jen když `gateway` je `instagram`. Detail zprávy z Instagramu. Popis polí najdete v sekci [Objekty fbm a instagram](#objekty-fbm-a-instagram).
 </ResponseField>
 
 ### Příkladový payload
@@ -285,7 +372,7 @@ SmsManager posílá událost `incomingMessage`, když přijde nová příchozí 
 
 ## Objekt media
 
-Události `incomingReplyMessage` a `incomingMessage` obsahují objekt `media`, když příchozí zpráva z WhatsAppu nebo RCS nese přílohu. Může jít o obrázek, video, audio, dokument, nálepku, sdílenou polohu nebo kontaktní karty. U souborů SmsManager uloží přílohu na trvalou veřejnou URL v poli `url`. Pokud se soubor uložit nepodaří, `url` chybí a místo něj je nastaveno pole `error`. Ostatní metadata dorazí i tak.
+Události `incomingReplyMessage` a `incomingMessage` obsahují objekt `media`, když příchozí zpráva z WhatsAppu, RCS, Messengeru nebo Instagramu nese přílohu. Může jít o obrázek, video, audio, dokument, nálepku, sdílenou polohu nebo kontaktní karty. U souborů SmsManager uloží přílohu na trvalou veřejnou URL v poli `url`. Pokud se soubor uložit nepodaří, `url` chybí a místo něj je nastaveno pole `error`. Ostatní metadata dorazí i tak.
 
 ### Reference polí
 
@@ -387,6 +474,106 @@ Události `incomingReplyMessage` a `incomingMessage` obsahují objekt `media`, k
 
 ---
 
+## Objekty fbm a instagram
+
+Příchozí událost z Facebook Messengeru (`gateway: fbm`) nese objekt `fbm`, událost z Instagramu (`gateway: instagram`) objekt `instagram`. Oba mají stejnou strukturu. U běžné textové zprávy je objekt prázdný. Pole `sender` u těchto událostí obsahuje ID uživatele (PSID u Messengeru, IGSID u Instagramu) a pole `recipient` ID vaší facebookové stránky nebo vašeho účtu Instagramu.
+
+### Reference polí
+
+<ResponseField name="reply" type="string">
+  Druh interakce. Jedna z: `quick_reply` (klepnutí na rychlou odpověď), `postback` (klepnutí na tlačítko), `reaction` (reakce na zprávu).
+</ResponseField>
+
+<ResponseField name="button" type="object">
+  Stisknuté tlačítko.
+
+  <Expandable title="pole button">
+    <ResponseField name="payload" type="string">
+      Hodnota `payload` tlačítka.
+    </ResponseField>
+
+    <ResponseField name="text" type="string">
+      Text rychlé odpovědi. Pouze u `quick_reply`.
+    </ResponseField>
+
+    <ResponseField name="title" type="string">
+      Popisek tlačítka. Pouze u `postback`.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="reaction" type="object">
+  Reakce na zprávu.
+
+  <Expandable title="pole reaction">
+    <ResponseField name="message_id" type="string">
+      ID zprávy, na kterou uživatel reagoval.
+    </ResponseField>
+
+    <ResponseField name="emoji" type="string">
+      Emoji reakce.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="context_message_id" type="string">
+  ID zprávy, na kterou uživatel odpovídá.
+</ResponseField>
+
+<ResponseField name="reply_to_story" type="object">
+  Příběh Instagramu, na který uživatel odpovídá. Obsahuje `id` a `url`.
+</ResponseField>
+
+<ResponseField name="attachments" type="object[]">
+  Všechny přílohy zprávy, pokud jich má víc. První z nich je také v objektu `media`.
+</ResponseField>
+
+<ResponseField name="unsupported_type" type="string">
+  Typ přílohy, který SmsManager nepodporuje, například `share`, `story_mention`, `ig_reel` nebo `fallback`.
+</ResponseField>
+
+### Příkladové payloady
+
+Textová zpráva z Messengeru:
+
+```json
+[
+  {
+    "gateway": "fbm",
+    "timestamp": 1700000000,
+    "type": "incoming",
+    "sender": "6789012345678901",
+    "recipient": "104123456789012",
+    "body": "Dobrý den, máte skladem velikost M?",
+    "fbm": {}
+  }
+]
+```
+
+Klepnutí na rychlou odpověď na Instagramu:
+
+```json
+[
+  {
+    "gateway": "instagram",
+    "timestamp": 1700000000,
+    "type": "incoming",
+    "sender": "5550001112223334",
+    "recipient": "17841400000000001",
+    "body": "M",
+    "instagram": {
+      "reply": "quick_reply",
+      "button": {
+        "payload": "SIZE_M",
+        "text": "M"
+      }
+    }
+  }
+]
+```
+
+---
+
 ## Konfigurace webhook URL
 
 Webhook URL můžete nastavit na dvou úrovních:
@@ -417,6 +604,8 @@ curl -X POST https://rest-api.smsmngr.com/v1/apikey/update \
     "default_callback_url": "https://example.com/webhooks/sms-default"
   }'
 ```
+
+Při uložení `default_callback_url` pošle SmsManager na adresu ověřovací požadavek — nepodepsaný `POST` s tělem `[]` — a URL uloží, jen když dostane odpověď `2xx`. Uložením nové URL zároveň vznikne podpisové tajemství, viz [Doručování webhooků](/concepts/webhook-delivery#nastavení-podpisového-tajemství-callback_secret).
 
 <Note>
   Vždy odpovídejte s `HTTP 200` při přijetí webhook události. Pokud váš server vrátí chybový stav nebo je nedostupný, SmsManager může doručení opakovat. Rychlé vrácení `200` (před prováděním pomalého zpracování) udržuje váš webhook endpoint spolehlivý.
