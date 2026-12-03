@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: REST API SmsManager
   description: |
-    REST API pro správu vašeho účtu SmsManager: API klíče, kredit, fakturace, kontaktní seznamy (blacklist / opt-out), zjišťování stavu zpráv, přijaté zprávy a podpora hromadného odesílání.
+    REST API pro správu vašeho účtu SmsManager: API klíče, kredit, fakturace, kontaktní seznamy (blacklist / opt-out), zjišťování stavu zpráv, přijaté zprávy, podpora hromadného odesílání, přístupové údaje pro push notifikace a registrace stránek pro Facebook Messenger.
 
     ## Autentizace
 
@@ -28,12 +28,106 @@ components:
       in: header
       name: x-api-key
   schemas:
+    MessengerPage:
+      type: object
+      description: 'Facebooková stránka zaregistrovaná jako odesílatel `fbm` (její přístupový token se nikdy nevrací).'
+      properties:
+        page_id:
+          type: string
+          description: 'Číselné ID facebookové stránky.'
+          example: "104123456789012"
+        name:
+          type:
+            - string
+            - 'null'
+          description: 'Název stránky, jak ho vrátil Facebook při registraci (`null` u stránky nasdílené z hlavního klíče).'
+          example: "Example Shop"
+        has_token:
+          type: boolean
+          description: 'Zda klíč má pro stránku přístupový token.'
+    InstagramAccount:
+      type: object
+      description: 'Účet Instagramu zaregistrovaný pro příjem zpráv (jeho přístupový token se nikdy nevrací).'
+      properties:
+        instagram_id:
+          type: string
+          description: 'Číselné ID profesionálního účtu Instagramu (`recipient` příchozích zpráv).'
+          example: "17841400000000001"
+        username:
+          type:
+            - string
+            - 'null'
+          description: 'Uživatelské jméno účtu, jak ho vrátil Facebook při registraci (`null` u účtu nasdíleného z hlavního klíče).'
+          example: "example.shop"
+        page_id:
+          type:
+            - string
+            - 'null'
+          description: 'Facebooková stránka, ke které je účet připojený.'
+          example: "104123456789012"
+        has_token:
+          type: boolean
+          description: 'Zda klíč má pro účet přístupový token.'
+    AutoTopup:
+      type: object
+      properties:
+        status:
+          type: string
+          enum:
+            - none
+            - active
+            - failed
+          description: '`none` — žádná karta není uložena, `active` — karta se strhne, když kredit klesne pod `threshold`, `failed` — strhávání se zastavilo po opakovaně odmítnutých platbách; pro obnovení zaplaťte znovu kartou s automatickým dobíjením.'
+        amount:
+          type: number
+          description: 'Kredit přidaný každým dobitím, bez DPH.'
+        currency:
+          type: string
+          enum:
+            - czk
+            - eur
+          description: 'Měna účtu.'
+        threshold:
+          type: number
+          description: 'Výše kreditu (bez DPH), pod kterou se karta strhne: vždy 10 % z `amount`.'
+        created:
+          type: string
+          description: 'Kdy bylo automatické dobíjení zapnuto.'
+        last_topup:
+          type: string
+          description: 'Datum posledního automatického stržení (`YYYY-MM-DD`, UTC), prázdné, pokud zatím žádné neproběhlo.'
     Error:
       type: object
       properties:
         message:
           type: string
           description: Chybová zpráva.
+
+    CreditTransferError:
+      type: object
+      description: Chyba převodu kreditu.
+      properties:
+        success:
+          type: boolean
+        message:
+          type: string
+        code:
+          type: string
+          description: Strojově čitelný kód chyby.
+          enum:
+            - INVALID_REQUEST
+            - CURRENCY_MISMATCH
+            - INSUFFICIENT_CREDIT
+            - NOT_TOP_LEVEL
+            - NOT_CHILD
+            - SANDBOX
+            - POSTPAID
+            - SHARED_CREDIT
+            - TARGET_CHANGED
+            - DUPLICATE
+        duplicate:
+          type: boolean
+          description: '`true`, pokud byl převod se stejným `id` už proveden (kredit se znovu nepřevedl).'
 
 paths:
   /apikey/me:
@@ -124,6 +218,21 @@ paths:
                         items:
                           type: string
                         description: IP whitelist pro odesílání. Položka obsahující `.` nebo `:` se porovnává jako přesná IP adresa; jakákoli jiná položka se porovnává jako podřetězec názvu ISP/organizace IP adresy požadavku. Prázdné pole znamená žádné omezení. Spravuje se přes `/apikey/update`.
+                      destination_filter:
+                        type: [object, 'null']
+                        description: 'Omezení destinací klíče: buď jsou povolené jen uvedené předvolby čísel (`allow`), nebo jsou uvedené předvolby zakázané (`block`). Zprávy do ostatních destinací jsou odmítnuty se stavem 303. `null` znamená žádné omezení. Nastavuje nadřazený klíč přes `/apikey/update`, případně podpora.'
+                        properties:
+                          mode:
+                            type: string
+                            enum:
+                              - allow
+                              - block
+                            description: '`allow` odesílá jen na čísla začínající některou z `prefixes`, `block` odesílá na všechna čísla kromě těch, která začínají některou z `prefixes`.'
+                          prefixes:
+                            type: array
+                            items:
+                              type: string
+                            description: 'Předvolby čísel v mezinárodním formátu bez `+` a `00`, např. `420` (Česká republika) nebo `4207` (část číselného rozsahu).'
                       vat:
                         type: string
                         description: '`"1"`, pokud je účet plátcem DPH.'
@@ -165,6 +274,11 @@ paths:
                       whitelist_ip:
                         - "1.2.3.4"
                         - "internet cz"
+                      destination_filter:
+                        mode: "allow"
+                        prefixes:
+                          - "420"
+                          - "421"
                       vat: "1"
                       currency: "czk"
                       tz: "Europe/Prague"
@@ -197,6 +311,8 @@ paths:
         Vytváří nový podřízený (sub) API klíč pod volajícím nadřazeným klíčem. Podřízené klíče může vytvářet pouze nadřazený klíč s rozsahem oprávnění `full` nebo `rest-api` (max. 19 podřízených klíčů).
 
         Sdílený (`shared`) podřízený klíč přebírá fakturaci a měnu nadřazeného klíče a čerpá kredit z jeho peněženky. Nesdílený podřízený klíč má vlastní fakturaci — pole `billing_name`, `billing_email` a `currency` jsou pak povinná.
+
+        Kredit mezi nadřazeným klíčem a nesdíleným podřízeným klíčem lze oběma směry převádět přes `/credit/transfer`.
       requestBody:
         required: true
         content:
@@ -325,7 +441,7 @@ paths:
       description: |
         Upravuje nastavení volajícího API klíče, nebo — pokud je přítomno pole `apikey` — některého z jeho podřízených klíčů. Všechna nastavení jsou volitelná: mění se pouze pole přítomná v požadavku, `null` (nebo prázdný řetězec) hodnotu smaže. Požadavek bez rozpoznaného nastavení vrací 400. Změna `default_callback_url` zároveň aktualizuje webhook URL u všech odesílatelů upravovaného klíče.
 
-        Úprava podřízeného klíče: pole `apikey` smí použít pouze nadřazený (top-level) klíč a cíl musí být jedním z jeho podřízených klíčů (viz `/apikey/list`). Všechna nastavení se chovají přesně tak, jako by se podřízený klíč upravoval sám — např. registrace `default_sender` se ověřuje proti odesílatelům podřízeného klíče. Funguje to i pro podřízené klíče se scope `api`, které tento endpoint samy volat nemohou. Pole `scope` a `disable` jsou přijímána pouze společně s `apikey`; klíč nikdy nemůže měnit vlastní scope ani blokaci.
+        Úprava podřízeného klíče: pole `apikey` smí použít pouze nadřazený (top-level) klíč a cíl musí být jedním z jeho podřízených klíčů (viz `/apikey/list`). Všechna nastavení se chovají přesně tak, jako by se podřízený klíč upravoval sám — např. registrace `default_sender` se ověřuje proti odesílatelům podřízeného klíče. Funguje to i pro podřízené klíče se scope `api`, které tento endpoint samy volat nemohou. Pole `scope` a `disable` jsou přijímána pouze společně s `apikey`; klíč nikdy nemůže měnit vlastní scope ani blokaci. Pole `destination_filter` se stejně tak přijímá pouze společně s `apikey`, takže klíč nemůže zrušit vlastní omezení destinací.
       requestBody:
         required: true
         content:
@@ -338,7 +454,10 @@ paths:
                   description: Podřízený API klíč, který se má upravit místo volajícího klíče. Smí jej použít pouze nadřazený klíč a cíl mu musí patřit.
                 default_callback_url:
                   type: [string, 'null']
-                  description: Výchozí webhook URL pro notifikace o doručení. `null` nebo prázdný řetězec hodnotu smaže.
+                  description: Výchozí webhook URL pro notifikace o doručení. `null` nebo prázdný řetězec hodnotu smaže. Uložení jiné URL, než je aktuální, zároveň vygeneruje nový secret pro podepisování webhooků (viz `default_callback_secret`).
+                default_callback_secret:
+                  type: [string, 'null']
+                  description: Řídí secret, kterým podepisujeme webhook požadavky (hlavička `X-Request-Signature`). `null` vygeneruje nový secret a původní přestane platit, prázdný řetězec podepisování vypne. Vlastní hodnotu nastavit nelze — secret vždy generujeme my a jiná hodnota než `null` nebo prázdný řetězec se neuloží. Aktuální secret vrací `/apikey/me` v poli `callback_secret`.
                 note:
                   type: [string, 'null']
                   description: Vaše poznámka ke klíči. `null` nebo prázdný řetězec hodnotu smaže.
@@ -353,6 +472,27 @@ paths:
                     maxLength: 100
                   maxItems: 50
                   description: IP whitelist pro odesílání. Položka obsahující `.` nebo `:` se porovnává jako přesná IP adresa (bez CIDR rozsahů); jakákoli jiná položka se porovnává jako podřetězec názvu ISP/organizace IP adresy požadavku. Zprávy odeslané z adresy mimo whitelist se místo odeslání podrží na ruční schválení. `null` nebo prázdné pole omezení zruší. Položky nesmí obsahovat `,`.
+                destination_filter:
+                  type: [object, 'null']
+                  description: 'Omezení destinací podřízeného klíče: povolit jen uvedené předvolby čísel (`mode: allow`), nebo je zakázat (`mode: block`); obojí kombinovat nelze. Každá předvolba má 1–15 číslic, úvodní `+` nebo `00` se odstraní. Zpráva na číslo mimo omezení je odmítnuta se stavem 303 (Rejected destination) a není zpoplatněna; ostatní příjemci téhož požadavku se odešlou normálně. `null` omezení zruší. Přijímá se pouze společně s `apikey` — klíč nikdy nemůže měnit vlastní omezení.'
+                  required:
+                    - mode
+                    - prefixes
+                  properties:
+                    mode:
+                      type: string
+                      enum:
+                        - allow
+                        - block
+                      description: '`allow` odesílá jen na čísla začínající některou z `prefixes`, `block` odesílá na všechna čísla kromě těch, která začínají některou z `prefixes`.'
+                    prefixes:
+                      type: array
+                      minItems: 1
+                      maxItems: 50
+                      items:
+                        type: string
+                        pattern: '^(\+|00)?[0-9]{1,15}$'
+                      description: 'Předvolby čísel v mezinárodním formátu bez `+` a `00`, např. `420` (Česká republika) nebo `4207` (část číselného rozsahu).'
                 scope:
                   type: string
                   enum:
@@ -374,6 +514,12 @@ paths:
               Clear callback:
                 value:
                   default_callback_url: null
+              Rotate webhook secret:
+                value:
+                  default_callback_secret: null
+              Turn off webhook signing:
+                value:
+                  default_callback_secret: ""
               Set default sender:
                 value:
                   default_sender: "Mojefirma"
@@ -385,6 +531,26 @@ paths:
               Clear IP whitelist:
                 value:
                   whitelist_ip: null
+              Allow only CZ and SK for a child key:
+                value:
+                  apikey: "cD4xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx40"
+                  destination_filter:
+                    mode: "allow"
+                    prefixes:
+                      - "420"
+                      - "421"
+              Block prefixes for a child key:
+                value:
+                  apikey: "cD4xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx40"
+                  destination_filter:
+                    mode: "block"
+                    prefixes:
+                      - "7"
+                      - "86"
+              Remove destination restriction:
+                value:
+                  apikey: "cD4xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx40"
+                  destination_filter: null
               Update a child key:
                 value:
                   apikey: "cD4xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx40"
@@ -447,11 +613,20 @@ paths:
           sidebarTitle: "Vypsat sub-klíče"
       tags:
         - api
-      summary: Vypsat podřízené API klíče
-      description: Vypíše podřízené API klíče vytvořené volajícím klíčem.
+      summary: "Vypsat podřízené API klíče"
+      description: "Vypíše podřízené API klíče vytvořené volajícím klíčem. Ve výchozím stavu vrací jen samotné klíče. S `show=detail` vrátí pro každý podřízený klíč objekt s jeho kompletním nastavením (poznámka, scope, odesílatelé, callback URL, omezení, ...) — stejná pole jako `/apikey/me` kromě secretu pro podepisování webhooků `callback_secret`."
+      parameters:
+        - name: show
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - detail
+          description: "`detail` místo prostého seznamu klíčů vrátí pro každý podřízený klíč objekt s jeho kompletním nastavením."
       responses:
         '200':
-          description: Seznam podřízených API klíčů
+          description: "Seznam podřízených API klíčů, nebo jejich detail při `show=detail`"
           content:
             application/json:
               schema:
@@ -461,14 +636,171 @@ paths:
                     type: boolean
                   list:
                     type: array
+                    description: "Podřízené API klíče: ve výchozím stavu samotné klíče, s `show=detail` objekty s jejich nastavením."
                     items:
-                      type: string
-                    description: Podřízené API klíče.
+                      oneOf:
+                        - title: "API klíč (výchozí)"
+                          type: string
+                          description: "Podřízený API klíč."
+                        - title: "Detail klíčů (`show=detail`)"
+                          type: object
+                          properties:
+                            apikey:
+                              type: string
+                              description: "Podřízený API klíč."
+                            note:
+                              type: string
+                              description: Vaše poznámka připojená k API klíči.
+                            default_callback_url:
+                              type: string
+                              description: Výchozí webhook URL pro notifikace o doručení.
+                            account:
+                              type: string
+                              enum:
+                                - prepaid
+                                - postpaid
+                              description: Typ účtu.
+                            scope:
+                              type: string
+                              enum:
+                                - full
+                                - rest-api
+                                - api
+                              description: Rozsah oprávnění API klíče. `full` a `rest-api` mohou měnit nastavení, `api` může pouze odesílat zprávy.
+                            share_senders:
+                              type: string
+                              description: '`"1"`, pokud klíč sdílí odesílatele se svými podřízenými klíči.'
+                            is_blocked:
+                              type: integer
+                              description: '`1`, pokud je klíč zablokován.'
+                            senders:
+                              type: array
+                              description: Všichni registrovaní odesílatelé klíče, jedna položka za odesílatele a kanál.
+                              items:
+                                type: object
+                                properties:
+                                  flow:
+                                    type: string
+                                    description: Kanál odesílatele (`sms`, `viber`, `whatsapp`, ...).
+                                  value:
+                                    type: string
+                                    description: Hodnota odesílatele (název nebo číslo).
+                                  name:
+                                    type: string
+                                    description: Zobrazovaný název odesílatele.
+                            default_sender:
+                              type: string
+                              description: Výchozí odesílatel účtu; použije se, když zpráva neuvádí `sender` ani na jedné úrovni. Může jít i o název aliasu odesílatele.
+                            sender_aliases:
+                              type: array
+                              description: Aliasy odesílatele pro tento klíč. Alias je jeden název, pod kterým můžete odesílat a který se pro každou předvolbu příjemce přeloží na jiného zaregistrovaného odesílatele. Nastavuje podpora.
+                              items:
+                                type: object
+                                properties:
+                                  name:
+                                    type: string
+                                    description: Název aliasu, který použijete jako `sender` zprávy.
+                                  prefixes:
+                                    type: object
+                                    additionalProperties:
+                                      type: string
+                                    description: Mapování předvolby na odesílatele.
+                            whitelist_ip:
+                              type: array
+                              items:
+                                type: string
+                              description: IP whitelist pro odesílání. Položka obsahující `.` nebo `:` se porovnává jako přesná IP adresa; jakákoli jiná položka se porovnává jako podřetězec názvu ISP/organizace IP adresy požadavku. Prázdné pole znamená žádné omezení. Spravuje se přes `/apikey/update`.
+                            destination_filter:
+                              type: [object, 'null']
+                              description: 'Omezení destinací klíče: buď jsou povolené jen uvedené předvolby čísel (`allow`), nebo jsou uvedené předvolby zakázané (`block`). Zprávy do ostatních destinací jsou odmítnuty se stavem 303. `null` znamená žádné omezení. Nastavuje nadřazený klíč přes `/apikey/update`, případně podpora.'
+                              properties:
+                                mode:
+                                  type: string
+                                  enum:
+                                    - allow
+                                    - block
+                                  description: '`allow` odesílá jen na čísla začínající některou z `prefixes`, `block` odesílá na všechna čísla kromě těch, která začínají některou z `prefixes`.'
+                                prefixes:
+                                  type: array
+                                  items:
+                                    type: string
+                                  description: 'Předvolby čísel v mezinárodním formátu bez `+` a `00`, např. `420` (Česká republika) nebo `4207` (část číselného rozsahu).'
+                            vat:
+                              type: string
+                              description: '`"1"`, pokud je účet plátcem DPH.'
+                            currency:
+                              type: string
+                              enum:
+                                - czk
+                                - eur
+                              description: Měna účtu.
+                            tz:
+                              type: string
+                              description: Časová zóna účtu.
+                              example: Europe/Prague
+              examples:
+                keys:
+                  summary: "Seznam klíčů"
+                  value:
+                    success: true
+                    list:
+                      - "cD4xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx40"
+                      - "eF5xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx40"
+                detail:
+                  summary: "Detail klíčů"
+                  value:
+                    success: true
+                    list:
+                      - apikey: "cD4xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx40"
+                        note: "eshop CZ"
+                        default_callback_url: "https://example.com/hook"
+                        account: "prepaid"
+                        scope: "api"
+                        share_senders: "1"
+                        is_blocked: 0
+                        senders:
+                          - flow: "sms"
+                            value: "MyBrand"
+                            name: "MyBrand"
+                        default_sender: "MyBrand"
+                        sender_aliases: []
+                        whitelist_ip: []
+                        destination_filter:
+                          mode: "allow"
+                          prefixes:
+                            - "420"
+                        vat: "1"
+                        currency: "czk"
+                        tz: "Europe/Prague"
+                      - apikey: "eF5xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx40"
+                        note: "eshop SK"
+                        default_callback_url: ""
+                        account: "prepaid"
+                        scope: "full"
+                        share_senders: "0"
+                        is_blocked: 1
+                        senders: []
+                        default_sender: ""
+                        sender_aliases: []
+                        whitelist_ip: []
+                        destination_filter: null
+                        vat: "1"
+                        currency: "eur"
+                        tz: "Europe/Bratislava"
+        '400':
+          description: "Neznámá hodnota parametru `show`"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  message:
+                    type: string
               example:
-                success: true
-                list:
-                  - "cD4xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx40"
-                  - "eF5xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx40"
+                success: false
+                message: Unknown show value
         '500':
           description: Interní chyba
           content:
@@ -577,6 +909,15 @@ paths:
         - credit
       summary: Získat stav kreditu
       description: 'Vrací aktuální stav kreditu a dosažené cenové hladiny volajícího klíče. Pro sdílené podklíče (vytvořené se `shared: true`) vrací stav sdílené peněženky (nadřazeného klíče).'
+      parameters:
+        - name: detail
+          in: query
+          required: false
+          description: 'Volitelný rozšířený výpis. `pricelevels` přidá `pricing`: cenové hladiny, počty zpráv odeslaných tento měsíc podle destinace a individuální pevné ceny.'
+          schema:
+            type: string
+            enum:
+              - pricelevels
       responses:
         '200':
           description: Stav kreditu
@@ -605,8 +946,11 @@ paths:
                         type: string
                         description: Fakturační id klíče (číselný řetězec).
                       vat:
-                        type: string
-                        description: '`"1"`, pokud je účet plátcem DPH.'
+                        type: integer
+                        enum:
+                          - 0
+                          - 1
+                        description: '`1` — plátce DPH v ČR: platby kartou i převodem obsahují 21 % DPH, kredit se připisuje bez ní. `0` — firma z EU s platným DIČ (přenesení daňové povinnosti): platby jsou bez české DPH.'
                       currency:
                         type: string
                         enum:
@@ -617,6 +961,44 @@ paths:
                         type: string
                         description: Časová zóna účtu.
                         example: Europe/Prague
+                      pricing:
+                        type: object
+                        description: 'Jen s `detail=pricelevels`. Čte se z peněženky (u sdílených podklíčů z nadřazeného klíče), kde jsou čítače uložené.'
+                        properties:
+                          levels:
+                            type: object
+                            description: 'Cenové hladiny podle cenové skupiny: mapa horní hranice počtu odeslaných částí zpráv za měsíc na absolutní slevu za část v CZK (v EUR se sleva dělí 25). Hladina pokrývá počty nad předchozí hranicí až po svou hranici včetně.'
+                            additionalProperties:
+                              type: object
+                              additionalProperties:
+                                type: number
+                          usage:
+                            type: object
+                            description: 'Počet částí zpráv odeslaných tento měsíc podle `<platform>_<mcc>` (jen destinace s alespoň jednou částí).'
+                            additionalProperties:
+                              type: object
+                              properties:
+                                month_count:
+                                  type: integer
+                                  description: 'Části odeslané tento měsíc do včerejška včetně (UTC).'
+                                today_count:
+                                  type: integer
+                                  description: 'Části odeslané dnes (UTC).'
+                                count:
+                                  type: integer
+                                  description: '`month_count` + `today_count`.'
+                                level:
+                                  type: integer
+                                  description: 'Index dosažené hladiny v `levels[<platform>]` (0 = první).'
+                          fixed_prices:
+                            type: object
+                            description: 'Individuální pevná cena volajícího klíče podle `<platform>_<mcc>` v měně účtu. Nahrazuje ceníkovou cenu i slevu z hladiny.'
+                            additionalProperties:
+                              type: number
+                          counted_at:
+                            type: string
+                            format: date-time
+                            description: 'Kdy byly počty načteny (UTC).'
               example:
                 success: true
                 credit:
@@ -625,9 +1007,24 @@ paths:
                   credit_czk: "150.5"
                   credit_eur: "0"
                   billing_id: "1234"
-                  vat: "1"
+                  vat: 1
                   currency: "czk"
                   tz: "Europe/Prague"
+                  pricing:
+                    levels:
+                      sms:
+                        "2000": 0
+                        "5000": 0.01
+                        "10000": 0.02
+                        "10000000": 0.09
+                    usage:
+                      sms_230:
+                        month_count: 5480
+                        today_count: 120
+                        count: 5600
+                        level: 2
+                    fixed_prices: {}
+                    counted_at: "2026-11-17T10:00:00.000Z"
         '500':
           description: Interní chyba
           content:
@@ -647,6 +1044,8 @@ paths:
       summary: Získat katalog služeb
       description: |
         Vrací katalog objednatelných placených služeb (odesílatelé, virtuální čísla, SIM hosting, ...). Katalog má strukturu `services.sender.<platform>.<country_calling_code>.<variant>`. Ploché id služby používané v `/credit/order` se skládá jako `sender_<platform>_<calling_code>_<variant>` (např. `sender_sms_420_alnum`).
+
+        Vedle odesílatelů katalog obsahuje tarify: `services.plan.<channel>.0.<variant>` s plochým id `plan_<channel>_0_<variant>` (např. `plan_push_0_1000`). Tarif má navíc blok `plan` s poli `group` (kanál, kterého se tarif týká) a `included` (počet zpráv zahrnutých v paušálu za jedno zúčtovací období).
 
         Každá varianta služby obsahuje: lokalizovaný `name` (a volitelné `requirements` a `delay`), `subject` (`defined` = předmět dodáváte vy, např. text odesílatele nebo telefonní číslo, `assigned` = číslo z poolu je přiděleno automaticky, `order` = číslo přidělí operátor později, viz `/credit/orders`), volitelný výchozí `status` a `prices` pro jednotlivé měny s poli `setup`, `monthly` a volitelně `min_interval` (`month` / `year`) nebo `min_monthly_spend`.
       responses:
@@ -695,6 +1094,23 @@ paths:
                               setup: 8
                               monthly: 4
                               min_interval: "year"
+                  plan:
+                    push:
+                      "0":
+                        "1000":
+                          name:
+                            cs: "Push notifikace – tarif 1000"
+                            en: "Push notifications – plan 1000"
+                          subject: "defined"
+                          status: "active"
+                          plan:
+                            group: "push"
+                            included: 1000
+                          prices:
+                            czk:
+                              monthly: 100
+                            eur:
+                              monthly: 4
 
   /credit/prices:
     get:
@@ -1029,6 +1445,110 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
 
+  /credit/recurring:
+    get:
+      x-mint:
+        metadata:
+          sidebarTitle: "Automatické dobíjení"
+      tags:
+        - credit
+      summary: 'Automatické dobití kreditu'
+      description: 'Vrátí automatické dobíjení kreditu kartou u účtu volajícího klíče. Zapíná se platbou kreditu kartou online s volbou automatického dobíjení; od té doby se při poklesu kreditu pod 10 % dobité částky strhne ze stejné karty stejná částka (nejvýše jednou denně). Hranice 10 % je pevná a nelze ji změnit.'
+      responses:
+        '200':
+          description: 'Automatické dobíjení'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  recurring:
+                    $ref: '#/components/schemas/AutoTopup'
+              examples:
+                Active:
+                  value:
+                    success: true
+                    recurring:
+                      status: active
+                      amount: 1000
+                      currency: czk
+                      threshold: 100
+                      created: "2026-11-01 10:00:00"
+                      last_topup: "2026-11-04"
+                Not set up:
+                  value:
+                    success: true
+                    recurring:
+                      status: none
+        '500':
+          description: 'Interní chyba'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    post:
+      x-mint:
+        metadata:
+          sidebarTitle: "Vypnout dobíjení"
+      tags:
+        - credit
+      summary: 'Vypnutí automatického dobíjení'
+      description: 'Vypne automatické dobíjení a zapomene uloženou kartu. Znovu ho lze zapnout při další platbě kartou.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - enable
+              properties:
+                enable:
+                  type: boolean
+                  enum:
+                    - false
+                  description: 'Musí být `false`.'
+            examples:
+              Turn off:
+                value:
+                  enable: false
+      responses:
+        '200':
+          description: 'Vypnuto; vrací automatické dobíjení stejně jako GET (`status: none`).'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  recurring:
+                    $ref: '#/components/schemas/AutoTopup'
+        '400':
+          description: 'Chybný požadavek'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: "Send 'enable': false to turn auto top-up off"
+        '403':
+          description: 'Zakázáno'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Apikey scope 'api' is not allowed to change settings
+        '500':
+          description: 'Interní chyba'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
   /credit/orders:
     get:
       x-mint:
@@ -1038,7 +1558,7 @@ paths:
         - credit
       summary: Vypsat objednané služby
       description: |
-        Vrací placené služby, které tento API klíč skutečně objednal — na rozdíl od `/credit/services`, který vrací katalog objednatelných služeb. Slouží k dohledání `subject` objednávky, který `/credit/cancel` vyžaduje přesně.
+        Vrací placené služby, které tento API klíč skutečně objednal — na rozdíl od `/credit/services`, který vrací katalog objednatelných služeb. Slouží k dohledání `subject` objednávky, který `/credit/cancel` vyžaduje přesně. U tarifu je `subject` název kanálu (např. `push`).
 
         Služby objednané se `subject: order` nemají v okamžiku objednávky přidělené číslo. Dokud ho operátor nepřidělí, vrací se taková služba s `pending: true` a zástupným `subject`, který objednávku identifikuje, ale nelze ho použít jako odesílatele.
       responses:
@@ -1117,6 +1637,259 @@ paths:
               example:
                 message: Failed to list ordered services
 
+  /credit/movements:
+    get:
+      x-mint:
+        metadata:
+          sidebarTitle: "Pohyby kreditu"
+      tags:
+        - credit
+      summary: Vypsat pohyby kreditu
+      description: |
+        Vrací, čím se v zadaném období pohnul kredit peněženky tohoto API klíče: co přibylo (`topup`, `bonus`), co ubylo (`usage`, `service_activation`, `service_renewal`) a opravy (`credit_note`). Pohyby jsou seřazené od nejnovějších; `amount` je kladná, když kredit přibyl, a záporná, když ubyl.
+
+        - `usage` je jeden řádek za den a API klíč s cenou zpráv odeslaných ten den. Nadřazený klíč dostane i řádky svých podklíčů, které čerpají jeho kredit; rozliší je `apikey`.
+        - `topup` a `credit_note` jsou platby a opravy připsané do peněženky (dobropis má zápornou `amount`).
+        - `bonus` je kredit vrácený zpětnou objemovou slevou.
+        - `transfer_in` a `transfer_out` jsou převody kreditu mezi nadřazeným klíčem a podřízeným klíčem s vlastním kreditem (`/credit/transfer`). U peněženky nadřazeného klíče `apikey` udává podřízený klíč, se kterým se převádělo; u peněženky podřízeného klíče `apikey` chybí, protože druhou stranou je hlavní účet. Převody se datují dnem v UTC.
+        - `service_activation` je úvodní poplatek placené služby objednané přes `/credit/order`, `service_renewal` její pravidelná platba. Kredit strhává jen aktivace a obnova s `result: success`; ostatní výsledky se vypisují s `amount: 0` (`invoiced` u postpaid účtů, které poplatek platí fakturou, `failed`, když kredit na poplatek obnovy nestačil, `cancelled`, když služba skončila). Aktivace z doby před zavedením pole `result` mají `result: null` a byly placené z kreditu.
+
+        `from` a `to` jsou dny v UTC jako u ostatních datových parametrů tohoto API; aktivace a obnovy služeb se datují českým kalendářním dnem. Období může mít nejvýše 92 dní. Podklíč, který čerpá kredit nadřazeného účtu (`shared_wallet: true`), vidí jen své vlastní pohyby; platby a bonusy se připisují nadřazenému účtu.
+      parameters:
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+          description: První den období (`YYYY-MM-DD`, UTC, včetně). Výchozí hodnota je 29 dní před `to`.
+          example: "2026-10-01"
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+          description: Poslední den období (`YYYY-MM-DD`, UTC, včetně). Výchozí hodnota je dnešek.
+          example: "2026-10-31"
+        - name: app_apikey
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Zúží útratu za zprávy (`usage`) na jednu aplikaci zadanou jejím API klíčem. Může to být volající klíč nebo některý z jeho podklíčů. Dobití, bonusy a služby patří peněžence a vypisují se beze změny. Podklíč s vlastním kreditem (nečerpá kredit tohoto klíče) je jiná peněženka, proto se vrátí její pohyby a `app.own_wallet` je `true`.
+        - name: subid
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9_-]{1,64}$'
+          description: Subject ID, jehož útrata za zprávy se má načíst. Bez něj se vypisuje útrata výchozího subjektu (`default`). Bez `app_apikey` se vztahuje na volající klíč.
+      responses:
+        '200':
+          description: Pohyby kreditu
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  from:
+                    type: string
+                    format: date
+                  to:
+                    type: string
+                    format: date
+                  currency:
+                    type: string
+                    description: Měna peněženky (`czk`, `eur`).
+                  shared_wallet:
+                    type: boolean
+                    description: '`true` u podklíče, který čerpá kredit nadřazeného účtu.'
+                  totals:
+                    type: object
+                    description: Součty pohybů v měně peněženky.
+                    properties:
+                      credited:
+                        type: number
+                        description: Součet kladných částek.
+                      debited:
+                        type: number
+                        description: Součet záporných částek.
+                  app:
+                    type: object
+                    description: Použitý filtr aplikace; je jen tehdy, když bylo zadáno `app_apikey` nebo `subid`.
+                    properties:
+                      apikey:
+                        type: string
+                        description: API klíč aplikace, jejíž útrata se vypisuje.
+                      subid:
+                        type: string
+                        description: Subject ID, jehož útrata se vypisuje.
+                      own_wallet:
+                        type: boolean
+                        description: '`true`, když má aplikace vlastní kredit, a proto se vypisují pohyby její peněženky místo peněženky volajícího.'
+                  movements:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                        - type
+                        - date
+                        - amount
+                        - currency
+                      properties:
+                        type:
+                          type: string
+                          enum:
+                            - usage
+                            - topup
+                            - credit_note
+                            - bonus
+                            - service_activation
+                            - service_renewal
+                            - transfer_in
+                            - transfer_out
+                        date:
+                          type: string
+                          format: date
+                          description: Den pohybu (YYYY-MM-DD).
+                        created:
+                          type: [string, "null"]
+                          description: Čas zápisu pohybu, pokud je znám. U `usage` chybí.
+                        amount:
+                          type: number
+                          description: Připsaný (kladná) nebo stržený (záporná) kredit.
+                        currency:
+                          type: string
+                        apikey:
+                          type: string
+                          description: '`usage`: API klíč, který zprávy odeslal. `transfer_in` a `transfer_out` na peněžence nadřazeného klíče: podřízený klíč, se kterým se převádělo.'
+                        count_sent:
+                          type: integer
+                          description: 'Jen `usage`: počet odeslaných zpráv.'
+                        msg_sent:
+                          type: integer
+                          description: 'Jen `usage`: počet odeslaných částí zpráv.'
+                        source:
+                          type: [string, "null"]
+                          description: 'Jen `topup` a `credit_note`: platební kanál (např. `fio` pro bankovní převod).'
+                        label:
+                          type: [string, "null"]
+                          description: 'Jen `topup` a `credit_note`: druh platby (např. `topup_auto` pro automatické dobití kartou, `credit_note`).'
+                        service_id:
+                          type: [string, "null"]
+                          description: 'Jen `service_activation` a `service_renewal`: plochý identifikátor služby z katalogu.'
+                        subject:
+                          type: [string, "null"]
+                          description: 'Jen `service_activation` a `service_renewal`: předmět služby (např. text odesílatele nebo telefonní číslo).'
+                        period:
+                          type: [string, "null"]
+                          description: 'Jen `service_activation` a `service_renewal`: fakturační období (`monthly`, `quarterly`, `yearly`).'
+                        result:
+                          type: [string, "null"]
+                          enum:
+                            - success
+                            - invoiced
+                            - failed
+                            - cancelled
+                            - null
+                          description: 'Jen `service_activation` a `service_renewal`: výsledek platby (aktivace jen `success`, `invoiced` nebo `null`).'
+                        transfer_id:
+                          type: [string, "null"]
+                          description: 'Jen `transfer_in` a `transfer_out`: id převodu (`id` zadané u `/credit/transfer`, jinak vygenerované).'
+                  warnings:
+                    type: array
+                    description: Části, které se tentokrát nepodařilo načíst. `bonus_unavailable` znamená, že v seznamu chybí objemové bonusy.
+                    items:
+                      type: string
+                      enum:
+                        - bonus_unavailable
+              example:
+                success: true
+                from: "2026-10-01"
+                to: "2026-10-31"
+                currency: "czk"
+                shared_wallet: false
+                totals:
+                  credited: 1012.5
+                  debited: -971.45
+                movements:
+                  - type: "usage"
+                    date: "2026-10-21"
+                    amount: -123.45
+                    currency: "czk"
+                    apikey: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+                    count_sent: 140
+                    msg_sent: 152
+                  - type: "topup"
+                    date: "2026-10-20"
+                    created: "2026-10-20T08:11:12.000Z"
+                    amount: 1000
+                    currency: "czk"
+                    source: "fio"
+                    label: null
+                  - type: "bonus"
+                    date: "2026-10-19"
+                    created: "2026-10-20T00:05:41.000Z"
+                    amount: 12.5
+                    currency: "czk"
+                  - type: "service_renewal"
+                    date: "2026-10-15"
+                    created: "2026-10-15T05:00:12.000Z"
+                    amount: -500
+                    currency: "czk"
+                    service_id: "sender_sms_420_alnum"
+                    subject: "Mojefirma"
+                    period: "monthly"
+                    result: "success"
+                  - type: "transfer_out"
+                    date: "2026-10-12"
+                    created: "2026-10-12T14:02:11.000Z"
+                    amount: -200
+                    currency: "czk"
+                    apikey: "c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"
+                    transfer_id: "eshop-2026-10-12"
+                  - type: "service_activation"
+                    date: "2026-10-05"
+                    created: "2026-10-05T09:30:00.000Z"
+                    amount: -148
+                    currency: "czk"
+                    service_id: "sender_sms_420_alnum"
+                    subject: "Novafirma"
+                    period: "monthly"
+                warnings: []
+        '400':
+          description: Neplatné období
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: The range may span at most 92 days
+        '404':
+          description: Neznámý API klíč, nebo `app_apikey` není aplikací volajícího
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                apikey:
+                  value:
+                    message: API key not found
+                application:
+                  value:
+                    message: Application not found
+        '500':
+          description: Výpis selhal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Failed to list credit movements
+
   /credit/order:
     post:
       x-mint:
@@ -1126,7 +1899,9 @@ paths:
         - credit
       summary: Objednat placenou službu
       description: |
-        Objedná placenou službu z katalogu (viz `/credit/services`) a odečte poplatek z vašeho kreditu. Celkový poplatek je `setup + monthly × months`, kde počet měsíců vyplývá z minimálního intervalu služby (`year` = 12, `quarter` = 3, jinak 1). U služeb se `subject: defined` musíte předmět dodat (např. text odesílatele nebo telefonní číslo); u `subject: assigned` je číslo z poolu přiděleno automaticky. U `subject: order` přidělí číslo operátor až za několik dní: objednávka je přijata ihned s `pending: true` a zástupným `subject`, který ji identifikuje, dokud nedorazí skutečné číslo. Objednávka služby, kterou už se stejným předmětem máte, je odmítnuta s `409` a nic se neúčtuje. Pomocí `dryrun` objednávku pouze ověříte (kredit, dostupnost) bez jakýchkoliv změn.
+        Objedná placenou službu z katalogu (viz `/credit/services`) a odečte poplatek z vašeho kreditu. Celkový poplatek je `setup + monthly × months`, kde počet měsíců vyplývá z minimálního intervalu služby (`year` = 12, `quarter` = 3, jinak 1). U služeb se `subject: defined` musíte předmět dodat (např. text odesílatele nebo telefonní číslo); u `subject: assigned` je číslo z poolu přiděleno automaticky. U `subject: order` přidělí číslo operátor až za několik dní: objednávka je přijata ihned s `pending: true` a zástupným `subject`, který ji identifikuje, dokud nedorazí skutečné číslo. Objednávka služby, kterou už se stejným předmětem máte, je odmítnuta s `409` a nic se neúčtuje. Pomocí `dryrun` objednávku pouze ověříte (kredit, dostupnost) bez jakýchkoliv změn. Postpaid účet (fakturovaný zpětně) kredit nepotřebuje: poplatek se mu z kreditu neodečítá, ale vyúčtuje se fakturou.
+
+        Tarif (služba s blokem `plan`, např. `plan_push_0_1000`) je aktivní ihned a `subject` se u něj neposílá. Za paušál získáte `included` zpráv daného kanálu na každé zúčtovací období; ty se při odeslání neúčtují. Zprávy nad tento počet se účtují z kreditu podle běžného ceníku. Nevyčerpané zprávy se do dalšího období nepřevádějí. Účet může mít pro jeden kanál jen jeden tarif a objednat ho může jen účet, který vlastní kredit (ne podklíč se sdíleným kreditem).
       requestBody:
         required: true
         content:
@@ -1147,7 +1922,7 @@ paths:
                   example: month
                 subject:
                   type: string
-                  description: 'Předmět služby (text odesílatele, telefonní číslo, ...). Povinné u služeb se `subject: defined`.'
+                  description: 'Předmět služby (text odesílatele, telefonní číslo, ...). Povinné u služeb se `subject: defined`, kromě tarifů.'
                 payload:
                   type: object
                   description: Volitelná doplňková data uložená k objednávce služby.
@@ -1166,6 +1941,10 @@ paths:
                   period: "month"
                   subject: "Mojefirma"
                   dryrun: true
+              Order plan:
+                value:
+                  service_id: "plan_push_0_1000"
+                  period: "month"
       responses:
         '200':
           description: Služba objednána
@@ -1190,6 +1969,16 @@ paths:
                       pending:
                         type: boolean
                         description: '`true`, pokud číslo ještě nebylo přiděleno a `subject` je pouze zástupný.'
+                      plan:
+                        type: object
+                        description: Přítomno pouze u tarifů.
+                        properties:
+                          group:
+                            type: string
+                            description: Kanál, kterého se tarif týká.
+                          included:
+                            type: integer
+                            description: Počet zpráv zahrnutých v paušálu za jedno zúčtovací období.
                       dryrun:
                         type: boolean
                         description: Přítomno pouze u dry runů.
@@ -1218,6 +2007,17 @@ paths:
                       subject_id: "420012345678"
                       status: "new"
                       pending: true
+                Ordered plan:
+                  value:
+                    success: true
+                    order:
+                      subject: "push"
+                      subject_id: "push"
+                      status: "active"
+                      pending: false
+                      plan:
+                        group: "push"
+                        included: 1000
                 Dry run:
                   value:
                     success: true
@@ -1243,6 +2043,14 @@ paths:
                 $ref: '#/components/schemas/Error'
               example:
                 message: Insufficient credit
+        '403':
+          description: Zakázáno
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: A plan can only be ordered by the account that owns the credit
         '409':
           description: Objednávka je v konfliktu s aktuálním stavem; nic nebylo účtováno
           content:
@@ -1256,6 +2064,9 @@ paths:
                 No available sender:
                   value:
                     message: No available sender for this service
+                Plan already active:
+                  value:
+                    message: A plan for this channel is already active
         '500':
           description: Objednávka selhala
           content:
@@ -1344,6 +2155,357 @@ paths:
                 Already cancelled:
                   value:
                     message: Service already cancelled
+
+  /credit/transfer:
+    post:
+      x-mint:
+        metadata:
+          sidebarTitle: "Převést kredit"
+      tags:
+        - credit
+      summary: Převést kredit mezi hlavním a podřízeným klíčem
+      description: |
+        Převádí kredit mezi volajícím nadřazeným (top-level) klíčem a jeho podřízeným klíčem s vlastním kreditem (vytvořeným přes `/apikey/add` bez `shared`). Převod vždy zadává nadřazený klíč:
+
+        - `add` — strhne kredit z nadřazeného klíče a připíše ho podřízenému klíči,
+        - `withdraw` — strhne kredit z podřízeného klíče a vrátí ho nadřazenému klíči.
+
+        Obě peněženky se mění atomicky v jedné transakci; kredit tedy nikdy nevznikne ani nezmizí. Převod nevystavuje fakturu — kredit už byl vyfakturován nadřazenému klíči při dobití. Částka je bez DPH, stejně jako stav kreditu.
+
+        Oba klíče musí mít stejnou měnu. Převod není dostupný pro sdílené podřízené klíče (`shared: true`, ty čerpají přímo kredit nadřazeného klíče), pro postpaid účty a pro účty v sandboxu.
+
+        Volitelné `id` slouží jako klíč idempotence: opakovaný požadavek se stejným `id` vrátí 409 s `duplicate: true` a kredit znovu nepřevede.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - apikey
+                - amount
+                - direction
+              properties:
+                apikey:
+                  type: string
+                  description: Podřízený API klíč volajícího s vlastním kreditem (viz `/apikey/list`).
+                amount:
+                  oneOf:
+                    - type: number
+                    - type: string
+                  description: Převáděná částka v měně účtu, bez DPH. Kladné číslo s nejvýše 2 desetinnými místy, max. 1 000 000.
+                  example: 500
+                direction:
+                  type: string
+                  enum:
+                    - add
+                    - withdraw
+                  description: '`add` — z nadřazeného klíče na podřízený, `withdraw` — z podřízeného klíče zpět na nadřazený.'
+                id:
+                  type: string
+                  maxLength: 64
+                  pattern: '^[A-Za-z0-9._:-]{1,64}$'
+                  description: 'Volitelný klíč idempotence (1–64 znaků `A-Z a-z 0-9 . _ : -`). Opakovaný požadavek se stejným `id` nic nepřevede.'
+            examples:
+              Add credit to child key:
+                value:
+                  apikey: "aB3xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx40"
+                  amount: 500
+                  direction: "add"
+                  id: "eshop-2026-11-14"
+              Withdraw credit from child key:
+                value:
+                  apikey: "aB3xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx40"
+                  amount: "120.5"
+                  direction: "withdraw"
+      responses:
+        '200':
+          description: Kredit převeden
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  transfer:
+                    type: object
+                    properties:
+                      id:
+                        type: string
+                        description: Id převodu (zadané `id`, jinak vygenerované).
+                      direction:
+                        type: string
+                        enum:
+                          - add
+                          - withdraw
+                      amount:
+                        type: number
+                        description: Převedená částka bez DPH.
+                      currency:
+                        type: string
+                        enum:
+                          - czk
+                          - eur
+                        description: Měna převodu (měna obou klíčů).
+                      created:
+                        type: string
+                        format: date-time
+                        description: Čas převodu (ISO 8601, UTC).
+                  credit:
+                    type:
+                      - object
+                      - 'null'
+                    description: 'Stav kreditu po převodu (číselné řetězce, jako u `/credit`). `null`, pokud se stav nepodařilo načíst — převod přesto proběhl.'
+                    properties:
+                      parent:
+                        type: string
+                        description: Kredit nadřazeného (volajícího) klíče.
+                      apikey:
+                        type: string
+                        description: Kredit podřízeného klíče.
+              examples:
+                Added:
+                  value:
+                    success: true
+                    transfer:
+                      id: "eshop-2026-11-14"
+                      direction: "add"
+                      amount: 500
+                      currency: "czk"
+                      created: "2026-11-14T10:15:30.000Z"
+                    credit:
+                      parent: "1500.25"
+                      apikey: "500"
+                Withdrawn:
+                  value:
+                    success: true
+                    transfer:
+                      id: "6f1c2a9e-1b7d-4c55-9a0e-3d2b8f4e7a10"
+                      direction: "withdraw"
+                      amount: 120.5
+                      currency: "czk"
+                      created: "2026-11-14T11:02:11.000Z"
+                    credit:
+                      parent: "1620.75"
+                      apikey: "379.5"
+        '400':
+          description: Špatný požadavek
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreditTransferError'
+              examples:
+                Invalid amount:
+                  value:
+                    success: false
+                    message: Invalid 'amount' value (positive number with at most 2 decimals, max 1000000)
+                    code: INVALID_REQUEST
+                Currency mismatch:
+                  value:
+                    success: false
+                    message: Apikeys have different currencies
+                    code: CURRENCY_MISMATCH
+        '401':
+          description: Neautorizováno
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Unauthorized
+        '402':
+          description: Nedostatek kreditu na straně, ze které se převádí
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreditTransferError'
+              example:
+                success: false
+                message: Insufficient credit
+                code: INSUFFICIENT_CREDIT
+        '403':
+          description: Zakázáno
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreditTransferError'
+              examples:
+                Not a child:
+                  value:
+                    success: false
+                    message: Target apikey does not belong to this parent
+                    code: NOT_CHILD
+                Not top-level:
+                  value:
+                    success: false
+                    message: Only a top-level apikey can transfer credit
+                    code: NOT_TOP_LEVEL
+                Sandbox:
+                  value:
+                    success: false
+                    message: Credit transfer is not available for sandbox accounts
+                    code: SANDBOX
+                Postpaid:
+                  value:
+                    success: false
+                    message: Credit transfer is not available for postpaid accounts
+                    code: POSTPAID
+        '409':
+          description: Konflikt
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreditTransferError'
+              examples:
+                Shared credit:
+                  value:
+                    success: false
+                    message: Target apikey shares the parent's credit
+                    code: SHARED_CREDIT
+                Duplicate:
+                  value:
+                    success: false
+                    message: Duplicate transfer id
+                    code: DUPLICATE
+                    duplicate: true
+                Changed:
+                  value:
+                    success: false
+                    message: Apikey changed during the transfer, try again
+                    code: TARGET_CHANGED
+        '500':
+          description: Interní chyba
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Failed to transfer credit
+
+  /credit/transfers:
+    get:
+      x-mint:
+        metadata:
+          sidebarTitle: "Převody kreditu"
+      tags:
+        - credit
+      summary: Vypsat převody kreditu
+      description: |
+        Vrací převody kreditu mezi nadřazeným klíčem a jedním podřízeným klíčem, od nejnovějšího.
+
+        Nadřazený klíč musí v `apikey` uvést svůj podřízený klíč. Podřízený klíč vidí své vlastní převody s nadřazeným klíčem; `apikey` pak může vynechat (případně smí uvést jen sám sebe).
+
+        Stránkování: pokud je v odpovědi `next`, předejte ho jako `before` pro další stránku.
+      parameters:
+        - name: apikey
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Podřízený klíč, jehož převody se vypisují. Povinný pro nadřazený klíč.
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+          description: Počet převodů na stránku (1–100, výchozí 50).
+        - name: before
+          in: query
+          required: false
+          schema:
+            type: string
+          description: 'Hodnota `next` z předchozí stránky.'
+      responses:
+        '200':
+          description: Převody kreditu
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  list:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        direction:
+                          type: string
+                          enum:
+                            - add
+                            - withdraw
+                        amount:
+                          type: number
+                        currency:
+                          type: string
+                          enum:
+                            - czk
+                            - eur
+                        created:
+                          type: string
+                          format: date-time
+                  next:
+                    type:
+                      - string
+                      - 'null'
+                    description: 'Kurzor další stránky pro `before`; `null`, pokud další stránka není.'
+              example:
+                success: true
+                list:
+                  - id: "6f1c2a9e-1b7d-4c55-9a0e-3d2b8f4e7a10"
+                    direction: "withdraw"
+                    amount: 120.5
+                    currency: "czk"
+                    created: "2026-11-14T11:02:11.000Z"
+                  - id: "eshop-2026-11-14"
+                    direction: "add"
+                    amount: 500
+                    currency: "czk"
+                    created: "2026-11-14T10:15:30.000Z"
+                next: null
+        '400':
+          description: Špatný požadavek
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreditTransferError'
+              example:
+                success: false
+                message: Missing 'apikey' query parameter
+                code: INVALID_REQUEST
+        '401':
+          description: Neautorizováno
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Unauthorized
+        '403':
+          description: Zakázáno
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreditTransferError'
+              example:
+                success: false
+                message: Target apikey does not belong to this parent
+                code: NOT_CHILD
+        '500':
+          description: Interní chyba
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Failed to list credit transfers
 
   /billing/get:
     post:
@@ -1752,6 +2914,14 @@ paths:
           schema:
             type: string
           description: Id zprávy.
+        - name: detail
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - step
+          description: "Volitelné. Hodnota `step` přidá do odpovědi objekt `step`: krok flow, na kterém se zpráva právě nachází, s textem, odesílatelem a příjemcem, které se skutečně odesílají. Pole `body` na nejvyšší úrovni obsahuje jen tělo z kořene požadavku a neodráží tělo nastavené na kroku flow."
       responses:
         '200':
           description: Stav zprávy
@@ -1772,16 +2942,17 @@ paths:
                         type:
                           - string
                           - 'null'
-                        description: Stavový kód odeslání (`200` = odesláno).
+                        description: 'Stavový kód odeslání (`200` = odesláno, `101` = zpráva čeká před odesláním na schválení; důvod je ve `status_info`).'
                       delivery_code:
                         type:
                           - string
                           - 'null'
-                        description: Stavový kód doručení (`201` = doručeno, `202` = zobrazeno).
+                        description: 'Stavový kód doručení (`201` = doručeno, `202` = zobrazeno). `302`–`309` = odmítnuto před odesláním: `302` neplatné číslo, `303` odmítnutá destinace, `304` blacklist, `305` neplatná zpráva, `306` příliš mnoho zpráv na příjemce, `307` nedostatečný kredit, `308` zablokovaný původ požadavku, `309` neschváleno.'
                       status_info:
                         type:
                           - string
                           - 'null'
+                        description: Důvod selhání zprávy (`delivery_code` `300`). Vyplňuje se jen u WhatsApp, Facebook Messengeru a push notifikací (chyba hlášená pro váš vlastní účet) a u kroku flow s `TTL expired`; u ostatních kanálů je `null`. Když zpráva čeká na schválení (`status_code` `101`), obsahuje důvod, např. `[101] Waiting for approval (link_limited)`.
                       tag:
                         type:
                           - string
@@ -1834,12 +3005,46 @@ paths:
                         type:
                           - number
                           - 'null'
+                      step:
+                        type:
+                          - object
+                          - 'null'
+                        description: "Pouze s `detail=step`. Krok flow, na kterém se zpráva právě nachází, vyhodnocený na to, co se skutečně odesílá. `null`, pokud zpráva takový krok nemá."
+                        properties:
+                          index:
+                            type: integer
+                            description: "Index kroku ve `flow`."
+                          channel:
+                            type:
+                              - string
+                              - 'null'
+                            description: "Kanál kroku, např. `sms`, `viber`, `whatsapp_text`."
+                          gateway:
+                            type:
+                              - string
+                              - 'null'
+                            description: "Gateway kroku, pokud ji má."
+                          sender:
+                            type:
+                              - string
+                              - 'null'
+                            description: "Odesílatel použitý pro krok (vlastní odesílatel kroku, jinak odesílatel z kořene požadavku)."
+                          body:
+                            type:
+                              - string
+                              - 'null'
+                            description: "Text odesílaný krokem (vlastní tělo kroku, jinak tělo z kořene požadavku)."
+                          to:
+                            type:
+                              - string
+                              - 'null'
+                            description: "Telefonní číslo příjemce."
               example:
                 success: true
                 message:
                   status_code: "200"
                   delivery_code: "201"
-                  status_info: "Delivered"
+                  status_info: null
                   tag: "newsletter"
                   body: "Hello world"
                   to:
@@ -1892,7 +3097,7 @@ paths:
           required: true
           schema:
             type: string
-          description: Datum (`YYYY-MM-DD`).
+          description: Datum (`YYYY-MM-DD`), den v UTC.
           example: "2026-07-30"
         - name: subid
           in: query
@@ -2058,7 +3263,7 @@ paths:
           required: true
           schema:
             type: string
-          description: Datum (`YYYY-MM-DD`).
+          description: Datum (`YYYY-MM-DD`), den v UTC.
           example: "2026-07-30"
         - name: id
           in: query
@@ -2161,7 +3366,7 @@ paths:
           required: true
           schema:
             type: string
-          description: Seznam dat oddělených čárkou (`YYYY-MM-DD,YYYY-MM-DD,...`).
+          description: Seznam dat oddělených čárkou (`YYYY-MM-DD,YYYY-MM-DD,...`), dny v UTC. Každá zpráva se počítá ke dni (UTC), kdy byla odeslána, včetně doručenek, které dorazí později.
           example: "2026-07-29,2026-07-30"
         - name: subid
           in: query
@@ -2536,7 +3741,7 @@ paths:
           required: true
           schema:
             type: string
-          description: Datum (`YYYY-MM-DD`).
+          description: Datum (`YYYY-MM-DD`), den v UTC.
           example: "2026-07-30"
       responses:
         '200':
@@ -2712,8 +3917,8 @@ paths:
           sidebarTitle: "Stáhnout blacklist"
       tags:
         - blacklist
-      summary: Stáhnout blacklist
-      description: Vrací předpodepsanou URL (platnou 60 sekund) pro stažení blacklistu ve formátu CSV.
+      summary: Stáhnout blacklist nebo zjistit jeho velikost
+      description: Vrací předpodepsanou URL (platnou 60 sekund) pro stažení blacklistu ve formátu CSV. S parametrem `show=preview` vrací jen počet telefonních čísel na seznamu a čas jeho poslední změny, bez souboru — hodí se pro zobrazení stavu seznamu ještě před jeho stažením.
       parameters:
         - name: subid
           in: query
@@ -2722,9 +3927,71 @@ paths:
             type: string
             default: default
           description: Id podúčtu.
+        - name: show
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - preview
+          description: "`preview` místo URL ke stažení vrátí počet telefonních čísel na seznamu a čas jeho poslední změny. Prázdný nebo dosud nevytvořený seznam vrací `count: 0`."
       responses:
         '200':
-          description: URL ke stažení
+          description: URL ke stažení, nebo souhrn seznamu při `show=preview`
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - title: URL ke stažení
+                    type: object
+                    required:
+                      - success
+                      - url
+                    properties:
+                      success:
+                        type: boolean
+                      url:
+                        type: string
+                        description: Předpodepsaná URL ke stažení, platná 60 sekund.
+                  - title: Souhrn seznamu (`show=preview`)
+                    type: object
+                    required:
+                      - success
+                      - count
+                      - updated_at
+                    properties:
+                      success:
+                        type: boolean
+                      count:
+                        type: integer
+                        minimum: 0
+                        description: Počet unikátních telefonních čísel na seznamu.
+                      updated_at:
+                        type:
+                          - string
+                          - 'null'
+                        format: date-time
+                        description: Čas poslední změny seznamu (ISO 8601, UTC); `null`, pokud je seznam prázdný.
+              examples:
+                download:
+                  summary: URL ke stažení
+                  value:
+                    success: true
+                    url: "https://smsmngr-managed-contactlist.s3.amazonaws.com/...&X-Amz-Expires=60..."
+                preview:
+                  summary: Souhrn seznamu
+                  value:
+                    success: true
+                    count: 12345
+                    updated_at: "2026-11-06T09:12:00.000Z"
+                preview_empty:
+                  summary: Prázdný seznam
+                  value:
+                    success: true
+                    count: 0
+                    updated_at: null
+        '400':
+          description: Neznámá hodnota parametru `show`
           content:
             application/json:
               schema:
@@ -2732,12 +3999,11 @@ paths:
                 properties:
                   success:
                     type: boolean
-                  url:
+                  message:
                     type: string
-                    description: Předpodepsaná URL ke stažení, platná 60 sekund.
               example:
-                success: true
-                url: "https://smsmngr-managed-contactlist.s3.amazonaws.com/...&X-Amz-Expires=60..."
+                success: false
+                message: Unknown show value
         '404':
           description: Blacklist nenalezen (zatím nejsou uložena žádná čísla)
           content:
@@ -2965,8 +4231,8 @@ paths:
           sidebarTitle: "Stáhnout opt-out"
       tags:
         - blacklist
-      summary: Stáhnout opt-out seznam
-      description: Vrací předpodepsanou URL (platnou 60 sekund) pro stažení opt-out seznamu ve formátu CSV. Opt-out seznam se uplatňuje na zprávy s tagem `promotional`.
+      summary: Stáhnout opt-out seznam nebo zjistit jeho velikost
+      description: Vrací předpodepsanou URL (platnou 60 sekund) pro stažení opt-out seznamu ve formátu CSV. Opt-out seznam se uplatňuje na zprávy s tagem `promotional`. S parametrem `show=preview` vrací jen počet telefonních čísel na seznamu a čas jeho poslední změny, bez souboru — hodí se pro zobrazení stavu seznamu ještě před jeho stažením.
       parameters:
         - name: subid
           in: query
@@ -2975,9 +4241,71 @@ paths:
             type: string
             default: default
           description: Id podúčtu.
+        - name: show
+          in: query
+          required: false
+          schema:
+            type: string
+            enum:
+              - preview
+          description: "`preview` místo URL ke stažení vrátí počet telefonních čísel na seznamu a čas jeho poslední změny. Prázdný nebo dosud nevytvořený seznam vrací `count: 0`."
       responses:
         '200':
-          description: URL ke stažení
+          description: URL ke stažení, nebo souhrn seznamu při `show=preview`
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - title: URL ke stažení
+                    type: object
+                    required:
+                      - success
+                      - url
+                    properties:
+                      success:
+                        type: boolean
+                      url:
+                        type: string
+                        description: Předpodepsaná URL ke stažení, platná 60 sekund.
+                  - title: Souhrn seznamu (`show=preview`)
+                    type: object
+                    required:
+                      - success
+                      - count
+                      - updated_at
+                    properties:
+                      success:
+                        type: boolean
+                      count:
+                        type: integer
+                        minimum: 0
+                        description: Počet unikátních telefonních čísel na seznamu.
+                      updated_at:
+                        type:
+                          - string
+                          - 'null'
+                        format: date-time
+                        description: Čas poslední změny seznamu (ISO 8601, UTC); `null`, pokud je seznam prázdný.
+              examples:
+                download:
+                  summary: URL ke stažení
+                  value:
+                    success: true
+                    url: "https://smsmngr-managed-contactlist.s3.amazonaws.com/...&X-Amz-Expires=60..."
+                preview:
+                  summary: Souhrn seznamu
+                  value:
+                    success: true
+                    count: 12345
+                    updated_at: "2026-11-06T09:12:00.000Z"
+                preview_empty:
+                  summary: Prázdný seznam
+                  value:
+                    success: true
+                    count: 0
+                    updated_at: null
+        '400':
+          description: Neznámá hodnota parametru `show`
           content:
             application/json:
               schema:
@@ -2985,12 +4313,11 @@ paths:
                 properties:
                   success:
                     type: boolean
-                  url:
+                  message:
                     type: string
-                    description: Předpodepsaná URL ke stažení, platná 60 sekund.
               example:
-                success: true
-                url: "https://smsmngr-managed-contactlist.s3.amazonaws.com/...&X-Amz-Expires=60..."
+                success: false
+                message: Unknown show value
         '404':
           description: Opt-out seznam nenalezen (zatím nejsou uložena žádná čísla)
           content:
@@ -3450,6 +4777,25 @@ paths:
                 $ref: '#/components/schemas/Error'
               example:
                 message: Missing 'message_id' or 'bulk_id' in request data
+        '404':
+          description: Už zrušeno nebo odesláno
+          content:
+            application/json:
+              schema:
+                type: object
+                description: "Není co rušit: plán už byl zrušen, nebo už proběhl a zprávy byly odeslány."
+                properties:
+                  success:
+                    type: boolean
+                  code:
+                    type: string
+                    enum: [already_cancelled_or_sent]
+                  message:
+                    type: string
+              example:
+                success: false
+                code: already_cancelled_or_sent
+                message: Already cancelled or sent
         '500':
           description: Interní chyba
           content:
@@ -3459,15 +4805,407 @@ paths:
               example:
                 message: Failed to cancel schedule
 
-  /push/device:
+  /push/credentials:
+    get:
+      x-mint:
+        metadata:
+          sidebarTitle: "Push údaje"
+      tags:
+        - partner
+      summary: Získat přístupové údaje pro push notifikace
+      description: |
+        Vrací push odesílatele (aplikace) volajícího klíče a přístupové údaje pro push notifikace, které každý z nich má. Nenastavená platforma má hodnotu `null`. Privátní klíče se nikdy nevracejí.
+
+        Web Push `public_key` (VAPID) je ze své podstaty veřejný — vaše PWA ho předává do `PushManager.subscribe()` jako `applicationServerKey`. Načtěte ho zde jednou (na serveru) a vložte do buildu PWA; API klíč do aplikace nikdy nevkládejte.
+
+        Vyžaduje API klíč se scope `full` nebo `rest-api`.
+      responses:
+        '200':
+          description: Nastavené přístupové údaje
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  senders:
+                    type: array
+                    description: 'Push odesílatelé klíče. Odesílatel je jedna aplikace (např. její bundle ID); kanál `push` posílá s přístupovými údaji odesílatele `sender` daného kroku.'
+                    items:
+                      type: object
+                      properties:
+                        sender:
+                          type: string
+                          description: 'Název odesílatele (aplikace), jak se uvádí ve `flow[].push.sender`.'
+                        shared:
+                          type: boolean
+                          description: '`true` u odesílatele sdíleného z hlavního API klíče (podřízené klíče se sdílenými odesílateli). Lze s ním posílat, ale jeho přístupové údaje mění jen hlavní klíč; nahrání údajů pro něj je nahradí jen pro tento klíč.'
+                        fcm:
+                          type:
+                            - object
+                            - 'null'
+                          description: Firebase Cloud Messaging (Android, PWA s Firebase). `null`, pokud není nastaveno.
+                          properties:
+                            project_id:
+                              type: string
+                              description: Id projektu Firebase.
+                            client_email:
+                              type: string
+                              description: E-mail servisního účtu.
+                            updated_at:
+                              type: string
+                              format: date-time
+                              description: Čas posledního nahrání (ISO 8601).
+                        apns:
+                          type:
+                            - object
+                            - 'null'
+                          description: Apple Push Notification service (iOS). `null`, pokud není nastaveno.
+                          properties:
+                            key_id:
+                              type: string
+                              description: Key ID autentizačního klíče APNs.
+                            team_id:
+                              type: string
+                              description: Team ID v Apple Developer.
+                            bundle_id:
+                              type: string
+                              description: Bundle ID aplikace.
+                            environment:
+                              type: string
+                              enum:
+                                - production
+                                - development
+                              description: Prostředí APNs.
+                            updated_at:
+                              type: string
+                              format: date-time
+                              description: Čas posledního nahrání (ISO 8601).
+                        webpush:
+                          type:
+                            - object
+                            - 'null'
+                          description: Nativní Web Push (VAPID) pro PWA bez Firebase. `null`, pokud není nastaveno.
+                          properties:
+                            subject:
+                              type: string
+                              description: VAPID subject (adresa `mailto:` nebo URL `https:`).
+                            public_key:
+                              type: string
+                              description: Veřejný klíč VAPID (base64url) — `applicationServerKey` pro `PushManager.subscribe()`.
+                            updated_at:
+                              type: string
+                              format: date-time
+                              description: Čas posledního nahrání (ISO 8601).
+              examples:
+                Configured:
+                  value:
+                    success: true
+                    senders:
+                      - sender: "com.example.app"
+                        shared: false
+                        fcm:
+                          project_id: "my-app-12345"
+                          client_email: "firebase-adminsdk-abc12@my-app-12345.iam.gserviceaccount.com"
+                          updated_at: "2026-11-02T09:15:00.000Z"
+                        apns:
+                          key_id: "ABC123DEFG"
+                          team_id: "DEF123GHIJ"
+                          bundle_id: "com.example.app"
+                          environment: "production"
+                          updated_at: "2026-11-02T09:20:00.000Z"
+                        webpush:
+                          subject: "mailto:dev@example.com"
+                          public_key: "BJy-ArPuXCYMb6SxER7fQMFOYgnpgNg6rgHWMD_NhK9RmO0TcJcJQza8Zm54rDQeVKmB_KAv1Ux0EgBfzLVqdn0"
+                          updated_at: "2026-11-02T09:25:00.000Z"
+                      - sender: "com.example.driver"
+                        shared: true
+                        fcm: null
+                        apns: null
+                        webpush:
+                          subject: "mailto:dev@example.com"
+                          public_key: "BOp7yb2mGmRs2cA0rU8XrA4kqzv5Mh3oGQ0HnVf1kq9i0dD2Ylq3Zr0Wm5c4YQ3nXo9wE8u7d6s5a4F3g2H1j0k"
+                          updated_at: "2026-11-03T08:00:00.000Z"
+                Not configured:
+                  value:
+                    success: true
+                    senders: []
+        '401':
+          description: Neautorizováno
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Unauthorized
+        '403':
+          description: Zakázáno
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Apikey scope 'api' is not allowed to change settings
+        '500':
+          description: Interní chyba
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Failed to process push credentials
     post:
       x-mint:
         metadata:
-          sidebarTitle: "Registrovat zařízení"
+          sidebarTitle: "Nahrát push údaje"
       tags:
         - partner
-      summary: Registrovat push zařízení
-      description: Registruje (nebo aktualizuje) zařízení pro push notifikace. Id zařízení již registrované jiným API klíčem nelze registrovat znovu.
+      summary: Nahrát přístupové údaje pro push notifikace
+      description: |
+        Nahraje (nebo nahradí) přístupové údaje pro push notifikace volajícího klíče pro jednu platformu. Používá je kanál `push` v [JSON API v2](https://api.smsmngr.com/v2). Přístupové údaje se ověřují lokálně (formát a typ klíče), proti Firebase ani Apple se netestují.
+
+        - `fcm` — Firebase Cloud Messaging pro aplikace pro Android a PWA s Firebase (FCM tokeny). Pošlete beze změny JSON servisního účtu z konzole Firebase (Project settings → Service accounts → Generate new private key), jako objekt nebo jako JSON řetězec.
+        - `apns` — Apple Push Notification service pro aplikace pro iOS. Pouze token-based autentizace: autentizační klíč (`.p8`) z Apple Developer → Certificates, Identifiers & Profiles → Keys, jeho Key ID, vaše Team ID a bundle ID aplikace. Certifikáty `.p12` nejsou podporovány.
+        - `webpush` — nativní Web Push (VAPID) pro PWA bez Firebase. Vynechte `public_key` i `private_key` a vygenerujeme nový pár klíčů (doporučeno), nebo naimportujte existující pár ve formátu npm knihovny `web-push`. Odpověď obsahuje `public_key`, který vaše PWA předává do `PushManager.subscribe()` jako `applicationServerKey`. Výměna páru klíčů zneplatní stávající odběry — uživatelé se musí přihlásit k odběru znovu.
+
+        Přístupové údaje patří **odesílateli** — jedné aplikaci, např. podle jejího bundle ID `com.example.shop`. Jeden odesílatel může mít údaje všech tří platforem (verzi stejné aplikace pro Android, iOS a web); klíč může mít více odesílatelů (více aplikací). Zpráva aplikaci vybere pomocí `flow[].push.sender`. Prvním nahráním se odesílatel zaregistruje; posílat s ním pak mohou i podřízené klíče se sdílenými odesílateli. Opětovné nahrání nahradí údaje dané platformy odesílatele.
+
+        Nové přístupové údaje začnou platit do přibližně 5 minut. Vyžaduje API klíč se scope `full` nebo `rest-api`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - title: FCM
+                  type: object
+                  required:
+                    - platform
+                    - sender
+                    - service_account
+                  properties:
+                    platform:
+                      type: string
+                      enum:
+                        - fcm
+                    sender:
+                      type: string
+                      pattern: '^[A-Za-z0-9_.:-]{1,64}$'
+                      description: 'Odesílatel (aplikace), ke kterému přístupové údaje patří: 1–64 znaků (písmena, číslice, `_`, `.`, `:`, `-`), např. bundle ID aplikace. Ve zprávách se uvádí jako `flow[].push.sender`.'
+                    service_account:
+                      description: JSON servisního účtu Google stažený z konzole Firebase — jako objekt nebo jako JSON řetězec. Pošlete celý soubor; povinné jsou `type`, `project_id`, `client_email` a `private_key`.
+                      oneOf:
+                        - type: object
+                          required:
+                            - type
+                            - project_id
+                            - client_email
+                            - private_key
+                          properties:
+                            type:
+                              type: string
+                              enum:
+                                - service_account
+                            project_id:
+                              type: string
+                              description: Id projektu Firebase.
+                            client_email:
+                              type: string
+                              description: E-mail servisního účtu.
+                            private_key:
+                              type: string
+                              description: Privátní klíč RSA (PEM).
+                        - type: string
+                          description: Stejný JSON jako řetězec.
+                - title: APNs
+                  type: object
+                  required:
+                    - platform
+                    - sender
+                    - key_id
+                    - team_id
+                    - bundle_id
+                    - private_key
+                  properties:
+                    platform:
+                      type: string
+                      enum:
+                        - apns
+                    sender:
+                      type: string
+                      pattern: '^[A-Za-z0-9_.:-]{1,64}$'
+                      description: 'Odesílatel (aplikace), ke kterému přístupové údaje patří: 1–64 znaků (písmena, číslice, `_`, `.`, `:`, `-`), např. bundle ID aplikace. Ve zprávách se uvádí jako `flow[].push.sender`.'
+                    key_id:
+                      type: string
+                      pattern: '^[A-Za-z0-9]{10}$'
+                      description: Key ID autentizačního klíče (10 znaků, Apple Developer → Keys).
+                    team_id:
+                      type: string
+                      pattern: '^[A-Za-z0-9]{10}$'
+                      description: Team ID v Apple Developer (10 znaků).
+                    bundle_id:
+                      type: string
+                      description: Bundle ID aplikace (použije se jako `apns-topic`).
+                    environment:
+                      type: string
+                      enum:
+                        - production
+                        - development
+                        - sandbox
+                      default: production
+                      description: '`production` pro buildy z App Store a TestFlight, `development` pro buildy nainstalované z Xcode. `sandbox` se přijímá jako alias `development`.'
+                    private_key:
+                      type: string
+                      description: Obsah souboru `.p8` (PEM, EC P-256). Konce řádků mohou být escapované jako `\n`.
+                - title: Web Push
+                  type: object
+                  required:
+                    - platform
+                    - sender
+                    - subject
+                  properties:
+                    platform:
+                      type: string
+                      enum:
+                        - webpush
+                    sender:
+                      type: string
+                      pattern: '^[A-Za-z0-9_.:-]{1,64}$'
+                      description: 'Odesílatel (aplikace), ke kterému přístupové údaje patří: 1–64 znaků (písmena, číslice, `_`, `.`, `:`, `-`), např. bundle ID aplikace. Ve zprávách se uvádí jako `flow[].push.sender`.'
+                    subject:
+                      type: string
+                      description: VAPID subject — adresa `mailto:` nebo URL `https:`, na které vás mohou push služby kontaktovat.
+                    public_key:
+                      type: string
+                      description: Veřejný klíč VAPID, base64url (nekomprimovaný bod P-256, 65 bajtů). Pošlete spolu s `private_key`, nebo vynechte oba a vygeneruje se nový pár.
+                    private_key:
+                      type: string
+                      description: Privátní klíč VAPID, base64url (32 bajtů). Pošlete spolu s `public_key`, nebo vynechte oba a vygeneruje se nový pár.
+            examples:
+              FCM:
+                value:
+                  platform: "fcm"
+                  sender: "com.example.app"
+                  service_account:
+                    type: "service_account"
+                    project_id: "my-app-12345"
+                    private_key_id: "3f1c9a7b2e4d5f60718293a4b5c6d7e8f9012345"
+                    private_key: "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC...\n-----END PRIVATE KEY-----\n"
+                    client_email: "firebase-adminsdk-abc12@my-app-12345.iam.gserviceaccount.com"
+                    client_id: "112233445566778899000"
+              APNs:
+                value:
+                  platform: "apns"
+                  sender: "com.example.app"
+                  key_id: "ABC123DEFG"
+                  team_id: "DEF123GHIJ"
+                  bundle_id: "com.example.app"
+                  environment: "production"
+                  private_key: "-----BEGIN PRIVATE KEY-----\nMIGTAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBHkwdwIBAQQg...\n-----END PRIVATE KEY-----"
+              Web Push (generate keys):
+                value:
+                  platform: "webpush"
+                  sender: "com.example.app"
+                  subject: "mailto:dev@example.com"
+              Web Push (import keys):
+                value:
+                  platform: "webpush"
+                  sender: "com.example.app"
+                  subject: "mailto:dev@example.com"
+                  public_key: "BJy-ArPuXCYMb6SxER7fQMFOYgnpgNg6rgHWMD_NhK9RmO0TcJcJQza8Zm54rDQeVKmB_KAv1Ux0EgBfzLVqdn0"
+                  private_key: "af9IwSxicQiWSF5Ul9HYADUaTvQRCgknZfndh631V-M"
+      responses:
+        '200':
+          description: Přístupové údaje uloženy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  platform:
+                    type: string
+                    enum:
+                      - fcm
+                      - apns
+                      - webpush
+                  sender:
+                    type: string
+                    description: 'Odesílatel, pro kterého se přístupové údaje uložily.'
+                  public_key:
+                    type: string
+                    description: Pouze u `webpush` — veřejný klíč VAPID (base64url), vygenerovaný nebo naimportovaný. Předejte ho do `PushManager.subscribe()` jako `applicationServerKey`.
+              examples:
+                FCM or APNs:
+                  value:
+                    success: true
+                    platform: "apns"
+                    sender: "com.example.app"
+                Web Push:
+                  value:
+                    success: true
+                    platform: "webpush"
+                    sender: "com.example.app"
+                    public_key: "BJy-ArPuXCYMb6SxER7fQMFOYgnpgNg6rgHWMD_NhK9RmO0TcJcJQza8Zm54rDQeVKmB_KAv1Ux0EgBfzLVqdn0"
+        '400':
+          description: Špatný požadavek
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Invalid sender:
+                  value:
+                    message: "'sender' must be 1-64 characters (letters, digits, '_', '.', ':', '-'), e.g. your app's bundle ID"
+                Unknown platform:
+                  value:
+                    message: "'platform' must be one of: fcm, apns, webpush"
+                Invalid service account:
+                  value:
+                    message: "'service_account.type' must be 'service_account'"
+                Invalid APNs key:
+                  value:
+                    message: "'private_key' must be the APNs auth key (.p8, EC P-256)"
+                VAPID keys do not match:
+                  value:
+                    message: "'public_key' does not match 'private_key'"
+        '401':
+          description: Neautorizováno
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Unauthorized
+        '403':
+          description: Zakázáno
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Apikey scope 'api' is not allowed to change settings
+        '500':
+          description: Interní chyba
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Failed to process push credentials
+    delete:
+      x-mint:
+        metadata:
+          sidebarTitle: "Smazat push údaje"
+      tags:
+        - partner
+      summary: Smazat přístupové údaje pro push notifikace
+      description: |
+        Smaže přístupové údaje pro push notifikace odesílatele volajícího klíče: s `platform` jen danou platformu (s poslední platformou se odebere i odesílatel), bez ní celého odesílatele. Odesílatel hlavního klíče se odebere i z podřízených klíčů, se kterými je sdílený. Podřízený klíč může odesílatele sdíleného z hlavního klíče odebrat (pro sebe), ale nemůže měnit jeho přístupové údaje. Push notifikace s tímto odesílatelem pak začnou selhávat (do přibližně 5 minut). `sender` a `platform` lze předat i v query parametrech.
+
+        Vyžaduje API klíč se scope `full` nebo `rest-api`.
       requestBody:
         required: true
         content:
@@ -3475,21 +5213,305 @@ paths:
             schema:
               type: object
               required:
-                - id
-                - token
+                - sender
               properties:
-                id:
+                sender:
                   type: string
-                  description: Id zařízení.
-                token:
+                  description: 'Odesílatel, jehož přístupové údaje se smažou.'
+                platform:
                   type: string
-                  description: Push token zařízení.
-            example:
-              id: "device-uuid-123"
-              token: "fcm-token-xyz"
+                  enum:
+                    - fcm
+                    - apns
+                    - webpush
+                  description: 'Platforma, jejíž přístupové údaje se smažou. Bez ní se smaže celý odesílatel.'
+            examples:
+              Delete APNs credentials:
+                value:
+                  sender: "com.example.app"
+                  platform: "apns"
+              Delete the sender:
+                value:
+                  sender: "com.example.app"
       responses:
         '200':
-          description: Zařízení registrováno
+          description: Přístupové údaje smazány
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  sender:
+                    type: string
+                  platform:
+                    type:
+                      - string
+                      - 'null'
+                  sender_deleted:
+                    type: boolean
+                    description: '`true`, pokud se odebral celý odesílatel.'
+              examples:
+                One platform:
+                  value:
+                    success: true
+                    sender: "com.example.app"
+                    platform: "apns"
+                    sender_deleted: false
+                Whole sender:
+                  value:
+                    success: true
+                    sender: "com.example.app"
+                    platform: null
+                    sender_deleted: true
+        '400':
+          description: Špatný požadavek
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Unknown platform:
+                  value:
+                    message: "'platform' must be one of: fcm, apns, webpush"
+                Shared credentials:
+                  value:
+                    message: "The credentials of sender 'com.example.app' are shared from the main API key; delete the sender instead"
+        '401':
+          description: Neautorizováno
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Unauthorized
+        '404':
+          description: Nenalezeno
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: "Unknown push sender 'com.example.app'"
+        '403':
+          description: Zakázáno
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Apikey scope 'api' is not allowed to change settings
+        '500':
+          description: Interní chyba
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Failed to process push credentials
+
+  /messenger/credentials:
+    get:
+      x-mint:
+        metadata:
+          sidebarTitle: "Stránky Messengeru"
+      tags:
+        - partner
+      summary: 'Seznam stránek pro Facebook Messenger'
+      description: |
+        Vrátí facebookové stránky zaregistrované jako odesílatelé `fbm` volajícího klíče. Přístupové tokeny se nikdy nevracejí.
+
+        Vyžaduje API klíč s rozsahem `full` nebo `rest-api`.
+      responses:
+        '200':
+          description: 'Uložené stránky'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  pages:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MessengerPage'
+              examples:
+                Configured:
+                  value:
+                    success: true
+                    pages:
+                      - page_id: "104123456789012"
+                        name: "Example Shop"
+                        has_token: true
+                Not configured:
+                  value:
+                    success: true
+                    pages: []
+        '401':
+          description: 'Neautorizováno'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Unauthorized
+        '403':
+          description: 'Zakázáno'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Apikey scope 'api' is not allowed to change settings
+        '500':
+          description: 'Interní chyba'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Failed to process Messenger credentials
+    post:
+      x-mint:
+        metadata:
+          sidebarTitle: "Registrovat stránku"
+      tags:
+        - partner
+      summary: 'Registrace facebookové stránky'
+      description: |
+        Zaregistruje facebookovou stránku pro kanál `fbm` (Facebook Messenger) v JSON API v2 stejně, jako se registruje telefonní číslo WhatsAppu: stránka se přidá mezi odesílatele volajícího klíče pro `fbm` (viz `senders` v `GET /apikey/me`) spolu se svým page access tokenem a nasdílí se podklíčům, které sdílejí odesílatele. Opakované volání pro zaregistrovanou stránku nahradí token. Pošlete buď `user_access_token` z Facebook Login, nebo dlouhodobý page access token v `access_token`. Token stránky se ověří v Graph API (`GET /me`): musí patřit právě této stránce. Naše aplikace Meta se také přihlásí k webhookům stránky, takže zprávy uživatelů stránce přicházejí do vašeho webhooku příchozích zpráv (`gateway: fbm`), do inboxu a do chatu. Klíč může zaregistrovat až 100 stránek. Nová nebo změněná stránka se pro odesílání projeví zhruba do 10 minut.
+
+        Vyžaduje API klíč s rozsahem `full` nebo `rest-api`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - page_id
+              properties:
+                page_id:
+                  type: string
+                  description: 'Číselné ID facebookové stránky (`sender` kroku flow `fbm`).'
+                  example: "104123456789012"
+                user_access_token:
+                  type: string
+                  maxLength: 1024
+                  description: 'Uživatelský přístupový token z Facebook Login (JS SDK `FB.login` s oprávněními `pages_show_list`, `pages_messaging` a `pages_manage_metadata`, ID aplikace Meta 590847464418970) uživatele, který stránku spravuje. Vyměníme ho za dlouhodobý token a uložíme trvalý page access token stránky. Takto stránku připojuje aplikace SmsManager.'
+                access_token:
+                  type: string
+                  maxLength: 1024
+                  description: 'Přístupový token stránky, místo `user_access_token`. Nikdy se nevrací.'
+            examples:
+              Register page (Facebook Login):
+                value:
+                  page_id: "104123456789012"
+                  user_access_token: "EAAGm0PX4ZCpsBAJ9..."
+              Register page (page access token):
+                value:
+                  page_id: "104123456789012"
+                  access_token: "EAAGm0PX4ZCpsBAKZB..."
+      responses:
+        '200':
+          description: 'Stránka zaregistrována'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  page:
+                    type: object
+                    properties:
+                      page_id:
+                        type: string
+                      name:
+                        type:
+                          - string
+                          - 'null'
+                      webhooks_subscribed:
+                        type: boolean
+                        description: 'Zda se naše aplikace Meta přihlásila k webhookům stránky (zprávy, tlačítka, reakce, doručení, přečtení). Díky nim přicházejí zprávy uživatelů do vašeho webhooku příchozích zpráv (`gateway: fbm`) a hlásí se doručení. Odesílat lze i bez toho.'
+              example:
+                success: true
+                page:
+                  page_id: "104123456789012"
+                  name: "Example Shop"
+                  webhooks_subscribed: true
+        '400':
+          description: 'Chybný požadavek'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Invalid page ID:
+                  value:
+                    message: "'page_id' must be the numeric ID of the Facebook page"
+                Token of another page:
+                  value:
+                    message: "The access token belongs to 555555555555555, not to page 104123456789012 (use a page access token of this page)"
+                Token rejected by Facebook:
+                  value:
+                    message: "Facebook rejected the access token: Invalid OAuth access token - Cannot parse access token"
+        '401':
+          description: 'Neautorizováno'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Unauthorized
+        '403':
+          description: 'Zakázáno'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Apikey scope 'api' is not allowed to change settings
+        '500':
+          description: 'Interní chyba'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Failed to process Messenger credentials
+    delete:
+      x-mint:
+        metadata:
+          sidebarTitle: "Odregistrovat stránku"
+      tags:
+        - partner
+      summary: 'Zrušení registrace facebookové stránky'
+      description: |
+        Odebere stránku z odesílatelů `fbm` volajícího klíče i s jejím přístupovým tokenem (u hlavního klíče také z podklíčů, které sdílejí odesílatele). Zprávy z této stránky se od té doby (zhruba do 10 minut) zamítají. Stránku lze předat i v query parametru `page_id`.
+
+        Vyžaduje API klíč s rozsahem `full` nebo `rest-api`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - page_id
+              properties:
+                page_id:
+                  type: string
+                  description: 'Číselné ID facebookové stránky, jejíž registrace se zruší.'
+            examples:
+              Unregister page:
+                value:
+                  page_id: "104123456789012"
+      responses:
+        '200':
+          description: 'Registrace zrušena'
           content:
             application/json:
               schema:
@@ -3500,69 +5522,61 @@ paths:
               example:
                 success: true
         '400':
-          description: Špatný požadavek
+          description: 'Chybný požadavek'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
               example:
-                message: Missing 'id' or 'token' in request data
+                message: "'page_id' must be the numeric ID of the Facebook page"
+        '404':
+          description: 'Nenalezeno'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: This page is not registered
+        '401':
+          description: 'Neautorizováno'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Unauthorized
         '403':
-          description: Zakázáno
+          description: 'Zakázáno'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
               example:
-                message: Device is owned by another apikey
+                message: Apikey scope 'api' is not allowed to change settings
         '500':
-          description: Interní chyba
+          description: 'Interní chyba'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+              example:
+                message: Failed to process Messenger credentials
 
-  /recipient/register:
-    post:
+  /instagram/credentials:
+    get:
       x-mint:
         metadata:
-          sidebarTitle: "Registrovat příjemce"
+          sidebarTitle: "Účty Instagramu"
       tags:
         - partner
-      summary: Registrovat příjemce
+      summary: 'Seznam účtů Instagramu'
       description: |
-        Vytvoří nového příjemce (pokud je `id` vynecháno, vygeneruje se nové id) nebo aktualizuje telefonní číslo a push tokeny existujícího příjemce. Aktualizována jsou pouze zaslaná pole.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                id:
-                  type: string
-                  description: Id příjemce. Vynechejte pro vytvoření nového příjemce.
-                phone_number:
-                  type: string
-                  description: Telefonní číslo příjemce.
-                fcm_token:
-                  type: string
-                  description: Push token pro Android (FCM).
-                apns_token:
-                  type: string
-                  description: Push token pro iOS (APNs).
-            examples:
-              New recipient:
-                value:
-                  phone_number: "420777123456"
-                  fcm_token: "fcm-abc"
-              Update recipient:
-                value:
-                  id: "b1f2c3d4-5678-90ab-cdef-1234567890ab"
-                  apns_token: "apns-xyz"
+        Vrátí účty Instagramu zaregistrované pro příjem zpráv volajícího klíče. Přístupové tokeny se nikdy nevracejí.
+
+        Vyžaduje API klíč s rozsahem `full` nebo `rest-api`.
       responses:
         '200':
-          description: Příjemce registrován
+          description: 'Uložené účty'
           content:
             application/json:
               schema:
@@ -3570,21 +5584,243 @@ paths:
                 properties:
                   success:
                     type: boolean
-                  recipient:
-                    type: string
-                    description: Id příjemce.
-              example:
-                success: true
-                recipient: "b1f2c3d4-5678-90ab-cdef-1234567890ab"
-        '500':
-          description: Interní chyba
+                  accounts:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/InstagramAccount'
+              examples:
+                Configured:
+                  value:
+                    success: true
+                    accounts:
+                      - instagram_id: "17841400000000001"
+                        username: "example.shop"
+                        page_id: "104123456789012"
+                        has_token: true
+                Not configured:
+                  value:
+                    success: true
+                    accounts: []
+        '401':
+          description: 'Neautorizováno'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
               example:
-                message: Failed to register recipient
+                message: Unauthorized
+        '403':
+          description: 'Zakázáno'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Apikey scope 'api' is not allowed to change settings
+        '500':
+          description: 'Interní chyba'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Failed to process Instagram credentials
+    post:
+      x-mint:
+        metadata:
+          sidebarTitle: "Registrovat Instagram"
+      tags:
+        - partner
+      summary: 'Registrace účtu Instagramu'
+      description: |
+        Zaregistruje profesionální účet Instagramu připojený k facebookové stránce `page_id`, aby přímé zprávy (Direct) tohoto účtu přicházely do vašeho webhooku příchozích zpráv (`gateway: instagram`), do inboxu a do chatu — stejně jako zprávy WhatsAppu. Zprávy Instagramu běží přes připojenou stránku, proto se účet registruje page access tokenem stránky: pošlete buď `user_access_token` z Facebook Login, nebo dlouhodobý page access token v `access_token`. Token se ověří v Graph API: musí patřit právě této stránce a stránka musí mít připojený profesionální účet Instagramu. Účet se nasdílí podklíčům, které sdílejí odesílatele, a naše aplikace Meta se přihlásí k webhookům stránky. Opakované volání token nahradí. Klíč může zaregistrovat až 100 účtů. Odesílání zpráv do Instagramu zatím není k dispozici.
 
+        Vyžaduje API klíč s rozsahem `full` nebo `rest-api`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - page_id
+              properties:
+                page_id:
+                  type: string
+                  description: 'Číselné ID facebookové stránky, ke které je účet Instagramu připojený.'
+                  example: "104123456789012"
+                user_access_token:
+                  type: string
+                  maxLength: 1024
+                  description: 'Uživatelský přístupový token z Facebook Login (JS SDK `FB.login` s oprávněními `pages_show_list`, `pages_manage_metadata`, `instagram_basic` a `instagram_manage_messages`, ID aplikace Meta 590847464418970) uživatele, který stránku spravuje. Vyměníme ho za dlouhodobý token a uložíme trvalý page access token stránky.'
+                access_token:
+                  type: string
+                  maxLength: 1024
+                  description: 'Přístupový token stránky, místo `user_access_token`. Nikdy se nevrací.'
+            examples:
+              Register account (Facebook Login):
+                value:
+                  page_id: "104123456789012"
+                  user_access_token: "EAAGm0PX4ZCpsBAJ9..."
+              Register account (page access token):
+                value:
+                  page_id: "104123456789012"
+                  access_token: "EAAGm0PX4ZCpsBAKZB..."
+      responses:
+        '200':
+          description: 'Účet zaregistrován'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  account:
+                    type: object
+                    properties:
+                      instagram_id:
+                        type: string
+                      username:
+                        type:
+                          - string
+                          - 'null'
+                      name:
+                        type:
+                          - string
+                          - 'null'
+                      page_id:
+                        type: string
+                      webhooks_subscribed:
+                        type: boolean
+                        description: 'Zda se naše aplikace Meta přihlásila k webhookům stránky. Bez toho zprávy z Instagramu nepřicházejí.'
+              example:
+                success: true
+                account:
+                  instagram_id: "17841400000000001"
+                  username: "example.shop"
+                  name: "Example Shop"
+                  page_id: "104123456789012"
+                  webhooks_subscribed: true
+        '400':
+          description: 'Chybný požadavek'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                Invalid page ID:
+                  value:
+                    message: "'page_id' must be the numeric ID of the Facebook page"
+                No Instagram account:
+                  value:
+                    message: "Page 104123456789012 has no connected Instagram professional account (connect it in the page settings)"
+                Token of another page:
+                  value:
+                    message: "The access token belongs to 555555555555555, not to page 104123456789012 (use a page access token of this page)"
+        '401':
+          description: 'Neautorizováno'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Unauthorized
+        '403':
+          description: 'Zakázáno'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Apikey scope 'api' is not allowed to change settings
+        '500':
+          description: 'Interní chyba'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Failed to process Instagram credentials
+    delete:
+      x-mint:
+        metadata:
+          sidebarTitle: "Odregistrovat Instagram"
+      tags:
+        - partner
+      summary: 'Zrušení registrace účtu Instagramu'
+      description: |
+        Odebere účet Instagramu volajícího klíče i s přístupovým tokenem (u hlavního klíče také z podklíčů, které sdílejí odesílatele). Zprávy účtu se od té doby nepřiřazují tomuto klíči. Účet lze předat i v query parametru `instagram_id`.
+
+        Vyžaduje API klíč s rozsahem `full` nebo `rest-api`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - instagram_id
+              properties:
+                instagram_id:
+                  type: string
+                  description: 'Číselné ID účtu Instagramu, jehož registrace se ruší.'
+            examples:
+              Unregister account:
+                value:
+                  instagram_id: "17841400000000001"
+      responses:
+        '200':
+          description: 'Registrace zrušena'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+              example:
+                success: true
+        '400':
+          description: 'Chybný požadavek'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: "'instagram_id' must be the numeric ID of the Instagram account"
+        '404':
+          description: 'Nenalezeno'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: This Instagram account is not registered
+        '401':
+          description: 'Neautorizováno'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Unauthorized
+        '403':
+          description: 'Zakázáno'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Apikey scope 'api' is not allowed to change settings
+        '500':
+          description: 'Interní chyba'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                message: Failed to process Instagram credentials
 
 tags:
   - name: api
@@ -3596,7 +5832,7 @@ tags:
     x-displayName: Kredit
     x-group: "Kredit"
     description: |
-      Stav kreditu, ceník, objednatelné služby a upozornění na nízký kredit.
+      Stav kreditu, převody kreditu mezi klíči, ceník, objednatelné služby a upozornění na nízký kredit.
   - name: billing
     x-displayName: Fakturace
     x-group: "Fakturace"
@@ -3624,6 +5860,6 @@ tags:
       Podpůrné endpointy pro hromadné odesílání: URL pro nahrání hromadných souborů a rušení naplánovaných zpráv.
   - name: partner
     x-displayName: Zařízení a příjemci
-    x-group: "Zařízení a příjemci"
+    x-group: "Push, Messenger a Instagram"
     description: |
-      Registrace push zařízení a příjemců zpráv.
+      Registrace push zařízení a příjemců zpráv, správa přístupových údajů pro push notifikace (FCM, APNs, Web Push), které používá kanál `push`, a registrace facebookových stránek, které používá kanál `fbm` (Facebook Messenger) v JSON API v2.

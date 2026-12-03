@@ -2,11 +2,11 @@ openapi: 3.1.0
 info:
   title: JSON API
   description: |
-    API pro odesílání zpráv přes SMS, Viber, WhatsApp, RCS a další komunikační kanály.
+    API pro odesílání zpráv přes SMS, Viber, WhatsApp, RCS, Facebook Messenger, push notifikace a další komunikační kanály.
 
     ## JSON API v2
 
-    API klíč je vyžadován pro všechny požadavky. Svůj API klíč najdete v sekci [Vývojáři](https://app.smsmanager.com/app/developers/).
+    API klíč je vyžadován pro všechny požadavky (kromě `/push/status`, který volá vaše mobilní aplikace nebo service worker). Svůj API klíč najdete v sekci [Vývojáři](https://app.smsmanager.com/app/developers/).
 
     Starší verze API (http-api a xml-api) jsou zastaralé a místo nich byste měli používat toto JSON API v2.
   version: v2
@@ -33,19 +33,41 @@ components:
           type: array
           minItems: 1
           maxItems: 10
-          description: Seznam příjemců.
+          description: 'Seznam příjemců, jeden objekt na příjemce. Objekt je společný pro všechny kroky flow a každý kanál si z něj vezme svůj identifikátor: `phone_number` kanály adresované telefonním číslem, `push_fcm`, `push_apns` a `push_web` kanál `push`, `fbm_psid` kanál `fbm` (Facebook Messenger). Pokud flow přechází na jiný kanál, ponechte v něm všechny identifikátory příjemce. Jeden push token na push službu; chcete-li zasáhnout více zařízení se stejnou službou, pošlete jeden objekt na zařízení. Všechny hodnoty jsou řetězce.'
           items:
             type: object
             properties:
               phone_number:
                 type: string
-                description: Telefonní číslo příjemce. Doporučujeme mezinárodní formát (E.164, bez úvodního `+` nebo `00`), ale akceptujeme i jiné formáty (před přijetím požadavku číslo převedeme do mezinárodního formátu).
+                description: Telefonní číslo příjemce. Doporučujeme mezinárodní formát (E.164, bez úvodního `+` nebo `00`), ale akceptujeme i jiné formáty (před přijetím požadavku číslo převedeme do mezinárodního formátu). Povinné pro všechny kanály kromě `push` a `fbm`. U kroku `push` nebo `fbm` je volitelné, ale ponechte ho v `to`, pokud flow přechází na SMS nebo jiný kanál adresovaný telefonním číslem.
                 example: "420777123456"
-            required:
-              - phone_number
+              push_fcm:
+                type: string
+                description: Registrační token Firebase Cloud Messaging pro kanál `push` — aplikace pro Android, aplikace pro iOS s Firebase nebo PWA používající Firebase JS SDK (`getToken()`).
+                example: "fMEP0vJqS0yGq7bH4mZxQ1:APA91bE7cRk2..."
+              push_apns:
+                type: string
+                description: APNs device token aplikace pro iOS pro kanál `push`, jako hex řetězec (`deviceToken` z `application(_:didRegisterForRemoteNotificationsWithDeviceToken:)` převedený na hex).
+                example: "740f4707bebcf74f9b7c25d48e3358945f6aa01da5ddb387462c7eaf61bb78ad"
+              push_web:
+                type: string
+                description: |
+                  Nativní Web Push subscription PWA (bez Firebase) pro kanál `push`: base64url zakódovaný `JSON.stringify(PushSubscription.toJSON())`, tj. `{endpoint, expirationTime, keys: {p256dh, auth}}`. K odběru použijte svůj VAPID `public_key` z `GET /v1/push/credentials` (REST API):
+
+                  ```js
+                  const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: VAPID_PUBLIC_KEY });
+                  const push_web = btoa(JSON.stringify(sub.toJSON())).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+                  ```
+
+                  Přijímáme pouze endpointy push služeb prohlížečů (`fcm.googleapis.com`, `updates.push.services.mozilla.com`, `*.push.apple.com`, `*.notify.windows.com`).
+                example: "eyJlbmRwb2ludCI6Imh0dHBzOi8vZmNtLmdvb2dsZWFwaXMuY29tL2ZjbS9zZW5kL2NYazJRM2RFWW05UWVWRTZRVkJCT1RGaVNEUm1UM1ZaIiwiZXhwaXJhdGlvblRpbWUiOm51bGwsImtleXMiOnsicDI1NmRoIjoiQk5kMTRLUEhHdzJCSFVwaDlxN2k3NGo5RGRJZURpVE1HaU1TSnpKc1JzVDVBN0ViOThhOUNkWUZ6X3JTUHBuSVI3SUxqalZYX1pRUlFTN3NIY01aX1V3IiwiYXV0aCI6ImgxMTh2TV82LXZXeXlzczZOZlVZWncifX0"
+              fbm_psid:
+                type: string
+                description: 'Page-scoped ID (PSID) uživatele pro kanál `fbm` (Facebook Messenger) — `sender.id` zprávy uživatele ve webhooku vaší facebookové stránky. PSID je pro každou stránku jiné: platí jen pro stránku v `sender` kroku flow `fbm`. Pouze číslice.'
+                example: "6789012345678901"
         sender:
           type: string
-          description: Výchozí odesílatel pro všechny kroky flow. Pokud krok flow definuje vlastní `sender`, má hodnota z kroku flow vyšší prioritu. Alfanumerický název odesílatele (max. 11 znaků, může být vyžadována předchozí registrace) nebo dedikované virtuální číslo (bez `+`). Hodnota musí být platná pro kanál kroku flow, na který se použije (název nebo číslo pro `sms` a `viber`, Phone Number ID pro `whatsapp_text` a `whatsapp_template`, agent pro `rcs`); u kroku, jehož kanál pro ni nemáte zaregistrovaný, se ignoruje. Můžete použít i **alias odesílatele** — jeden název nastavený pro váš účet, který se pro každou zemi příjemce přeloží na jiného zaregistrovaného odesílatele. Pokud `sender` neuvedete ani na jedné úrovni, použije se výchozí odesílatel vašeho účtu (`default_sender`, nastavíte jej přes `POST /apikey/update` v REST API). `default_sender` je výchozí hodnota pro celý účet a nesouvisí s nastavením `default_sender_<platform>_<mcc>` pro jednotlivé země.
+          description: Výchozí odesílatel pro všechny kroky flow. Pokud krok flow definuje vlastní `sender`, má hodnota z kroku flow vyšší prioritu. Alfanumerický název odesílatele (max. 11 znaků, může být vyžadována předchozí registrace) nebo dedikované virtuální číslo (bez `+`). Hodnota musí být platná pro kanál kroku flow, na který se použije (název nebo číslo pro `sms` a `viber`, Phone Number ID pro `whatsapp_text` a `whatsapp_template`, agent pro `rcs`, ID facebookové stránky pro `fbm`); u kroku, jehož kanál pro ni nemáte zaregistrovaný, se ignoruje. Můžete použít i **alias odesílatele** — jeden název nastavený pro váš účet, který se pro každou zemi příjemce přeloží na jiného zaregistrovaného odesílatele. Pokud `sender` neuvedete ani na jedné úrovni, použije se výchozí odesílatel vašeho účtu (`default_sender`, nastavíte jej přes `POST /apikey/update` v REST API). `default_sender` je výchozí hodnota pro celý účet a nesouvisí s nastavením `default_sender_<platform>_<mcc>` pro jednotlivé země.
           examples:
             - Mojefirma
             - "420777123456"
@@ -96,7 +118,7 @@ components:
                   example: 1736589600
             _incoming:
               type: object
-              description: 'Zpracování příchozích událostí (odpovědi, kliknutí na tlačítka) této zprávy. Musí být uvedeno alespoň jedno z polí `email_to`, `reply` a `callback`. Příchozí události se k odeslané zprávě párují jen po omezenou dobu od odeslání: přibližně 2 dny pro SMS a přibližně 1 měsíc pro Viber, WhatsApp a RCS; pozdější odpovědi se nespárují a žádnou akci nevyvolají. Opt-out odpovědi (STOP/UNSUBSCRIBE/SUBSCRIBE) jsou přeposílány e-mailem (s prefixem `[OPT-OUT]` v předmětu) a na `callback`, ale nikdy nespustí automatickou odpověď (pro potvrzení opt-outu použijte `_optout.reply`).'
+              description: 'Zpracování příchozích událostí (odpovědi, kliknutí na tlačítka) této zprávy. Musí být uvedeno alespoň jedno z polí `email_to`, `reply` a `callback`. Příchozí události se k odeslané zprávě párují jen po omezenou dobu od odeslání: přibližně 2 dny pro SMS a přibližně 1 měsíc pro Viber, WhatsApp a RCS; pozdější odpovědi se nespárují a žádnou akci nevyvolají. Opt-out odpovědi (STOP/UNSUBSCRIBE) a opt-in odpovědi (SUBSCRIBE/START) jsou přeposílány e-mailem (s prefixem `[OPT-OUT]` nebo `[OPT-IN]` v předmětu) a na `callback`, ale nikdy nespustí automatickou odpověď (pro potvrzení opt-outu použijte `_optout.reply`). Opt-in odpověď odebere odesílatele z opt-out seznamu.'
               properties:
                 email_to:
                   description: E-mailová adresa (nebo pole až 5 adres), na kterou je přeposlána každá příchozí odpověď.
@@ -119,7 +141,7 @@ components:
                   type: object
                   minProperties: 1
                   maxProperties: 10
-                  description: 'Automatické odpovědi jako mapa párovací hodnoty na objekt odpovědí podle kanálu (max. 10 záznamů). Párovací hodnota se porovnává bez ohledu na velikost písmen s příchozí odpovědí: u SMS s textem zprávy (klíčové slovo), u WhatsApp s `buttons[].id` interaktivního tlačítka nebo s payload hodnotou quick-reply tlačítka šablony z `params_buttons`, u RCS s hodnotou `postback` tlačítka nebo s viditelným textem tlačítka. Při shodě je automaticky odeslán text nastavený pro příchozí kanál (`sms`, `whatsapp`, `rcs`, `viber`) stejným kanálem — kanál bez nastaveného textu nic neodešle. Volitelné `callback` a `email_to` spárovaného záznamu jsou notifikovány o této konkrétní shodě, navíc k polím na úrovni `_incoming`. Automatické odpovědi jsou účtovány jako běžné zprávy.'
+                  description: 'Automatické odpovědi jako mapa párovací hodnoty na objekt odpovědí podle kanálu (max. 10 záznamů). Párovací hodnota se porovnává bez ohledu na velikost písmen s příchozí odpovědí: u SMS s textem zprávy (klíčové slovo), u WhatsApp s `buttons[].id` interaktivního tlačítka nebo s payload hodnotou quick-reply tlačítka šablony z `params_buttons`, u RCS s hodnotou `postback` tlačítka nebo s viditelným textem tlačítka, u Facebook Messengeru s textem zprávy nebo s `payload` quick reply či postback tlačítka. Při shodě je automaticky odeslán text nastavený pro příchozí kanál (`sms`, `whatsapp`, `rcs`, `viber`, `fbm`) stejným kanálem — kanál bez nastaveného textu nic neodešle. Volitelné `callback` a `email_to` spárovaného záznamu jsou notifikovány o této konkrétní shodě, navíc k polím na úrovni `_incoming`. Automatické odpovědi jsou účtovány jako běžné zprávy.'
                   additionalProperties:
                     type: object
                     minProperties: 1
@@ -141,6 +163,10 @@ components:
                         type: string
                         maxLength: 1000
                         description: Text odpovědi odeslaný, když příchozí zpráva dorazila přes Viber.
+                      fbm:
+                        type: string
+                        maxLength: 1000
+                        description: Text odpovědi odeslaný, když příchozí zpráva dorazila přes Facebook Messenger.
                       callback:
                         type: string
                         format: uri
@@ -415,6 +441,7 @@ components:
                       - $ref: '#/components/schemas/RcsMedia'
                   buttons:
                     type: array
+                    maxItems: 11
                     description: Navrhované odpovědi a akce zobrazené jako řádek tlačítek pod zprávou.
                     items:
                       $ref: '#/components/schemas/RcsButton'
@@ -428,6 +455,13 @@ components:
                     description: Karusel 2 až 10 rich card, mezi kterými může příjemce listovat.
                     items:
                       $ref: '#/components/schemas/RcsCard'
+                  card_width:
+                    type: string
+                    enum:
+                      - SMALL
+                      - MEDIUM
+                    default: MEDIUM
+                    description: Šířka karet v `carousel`. Karty `SMALL` nemohou použít médium `TALL`.
                   ttl:
                     type: number
                     minimum: 0.5
@@ -440,6 +474,215 @@ components:
                       - seen
                     default: delivered
                     description: Podmínka vyhodnocená po vypršení TTL. Pokud zpráva již dosáhla tohoto stavu, další krok flow se nepoužije.
+              push:
+                type: object
+                description: |
+                  Push notifikace do mobilní aplikace (FCM pro Android, APNs pro iOS) nebo PWA (FCM nebo nativní Web Push). Odesílá se z aplikace uvedené v `sender` s přístupovými údaji, které jste pro ni nahráli přes `POST /v1/push/credentials` (REST API), na všechny push tokeny příjemce (`to`): `push_fcm`, `push_apns`, `push_web` — alespoň jeden z nich je povinný. Krok se považuje za odeslaný, pokud notifikaci přijme alespoň jedno zařízení. Tokeny, které push služba odmítne jako již neplatné, hlásí webhook v `push.invalid_devices`. Nastavení, obsah notifikace, který vaše aplikace dostane, a hlášení stavu popisuje sekce [Push notifikace](#tag/push).
+
+                  Push notifikace se účtují za zprávu (ne za část SMS).
+                required:
+                  - sender
+                properties:
+                  sender:
+                    type: string
+                    description: 'Aplikace, ze které se notifikace posílá: push odesílatel vašeho klíče (`GET /v1/push/credentials`, REST API), např. `com.example.app`. Povinné — kořenový `sender` se pro `push` nepoužije. S odesílatelem bez přístupových údajů se krok odmítne.'
+                    example: "com.example.app"
+                  title:
+                    type: string
+                    description: Titulek notifikace.
+                  body:
+                    type: string
+                    maxLength: 1000
+                    description: Text notifikace. Výchozí hodnotou je `body` zprávy z kořenového objektu.
+                  data:
+                    type: object
+                    description: 'Vlastní data (klíč/hodnota) doručená aplikaci. FCM: posílají se v `data`, všechny hodnoty se převedou na řetězce. APNs: klíče se přidají na nejvyšší úroveň payloadu vedle `aps`. Web Push: posílají se jako `data` v JSON payloadu. Klíč `message_id` je vyhrazen pro náš identifikátor zprávy.'
+                    example:
+                      order_id: "ORD-1001"
+                  ttl:
+                    type: number
+                    minimum: 0.5
+                    description: Doba platnosti v minutách. Nastavuje také expiraci notifikace u FCM, APNs a služby Web Push. Pokud je definován další krok flow a `ttl_condition` není v rámci TTL splněna, pokračuje zpráva dalším krokem flow.
+                  ttl_condition:
+                    type: string
+                    enum:
+                      - sent
+                      - delivered
+                      - seen
+                    default: sent
+                    description: Podmínka vyhodnocená po vypršení TTL. Pokud zpráva již dosáhla tohoto stavu, další krok flow se nepoužije. Při výchozí hodnotě `sent` se další krok použije jen tehdy, když notifikaci nešlo předat FCM, APNs ani push službě prohlížeče. Stavy `delivered` a `seen` známe jen tehdy, když je vaše aplikace nahlásí přes `/push/status` (`read` se počítá jako `seen`; `clicked` splňuje každou podmínku).
+                  platform:
+                    type: string
+                    enum:
+                      - fcm
+                      - android
+                      - apns
+                      - ios
+                      - webpush
+                      - web
+                    description: Pošle notifikaci jen na token jedné push služby (`android` = `fcm`, `ios` = `apns`, `web` = `webpush`). Pokud pro ni příjemce nemá token, krok selže.
+                  priority:
+                    type: string
+                    enum:
+                      - high
+                      - normal
+                    default: high
+                    description: Priorita doručení — Android priorita u FCM, `apns-priority` u APNs (`high` = 10, `normal` = 5) a `Urgency` u Web Push.
+                  image:
+                    type: string
+                    format: uri
+                    description: FCM a Web Push. URL obrázku zobrazeného v notifikaci.
+                  data_only:
+                    type: boolean
+                    default: false
+                    description: Pouze FCM. Pošle zprávu jen s daty — bez bloku `notification`; `title`, `body` a `image` se vloží do `data` spolu s vašimi vlastními daty a `message_id` a notifikaci zobrazí sama aplikace (nebo service worker). Použijte na Androidu, abyste mohli hlásit `delivered`, i když je aplikace na pozadí.
+                  android:
+                    type: object
+                    description: Pouze FCM. Surový objekt `android` z FCM v1 (`AndroidConfig`), předává se beze změny.
+                  apns:
+                    type: object
+                    description: Pouze FCM. Surový objekt `apns` z FCM v1 (`ApnsConfig`) pro zařízení iOS adresovaná FCM tokenem, předává se beze změny. Pro `push_apns` se nepoužije.
+                  webpush:
+                    type: object
+                    description: Pouze FCM. Surový objekt `webpush` z FCM v1 (`WebpushConfig`) pro PWA používající Firebase, předává se beze změny. Pro nativní Web Push (`push_web`) se nepoužije.
+                  alert:
+                    description: Pouze APNs. Surový `aps.alert` (řetězec nebo slovník). Pokud je nastaven, `title`, `subtitle` a `body` se nepoužijí.
+                    oneOf:
+                      - type: string
+                      - type: object
+                  subtitle:
+                    type: string
+                    description: Pouze APNs. Podtitulek notifikace.
+                  badge:
+                    type: integer
+                    minimum: 0
+                    description: Pouze APNs. Číslo zobrazené na ikoně aplikace (`0` odznak odstraní).
+                  sound:
+                    description: Pouze APNs. Název zvukového souboru; `default` přehraje systémový zvuk, `false` pošle notifikaci bez zvuku.
+                    default: default
+                    oneOf:
+                      - type: string
+                      - type: boolean
+                  content_available:
+                    type: boolean
+                    default: false
+                    description: Pouze APNs. Nastaví `aps.content-available`, aby se aplikace probudila na pozadí. Bez `title` a `body` se notifikace pošle jako background push.
+                  category:
+                    type: string
+                    description: Pouze APNs. Kategorie notifikace (notifikace s akcemi).
+                  thread_id:
+                    type: string
+                    description: Pouze APNs. Identifikátor vlákna pro seskupování notifikací.
+                  mutable_content:
+                    type: boolean
+                    default: true
+                    description: Pouze APNs. Nastaví `aps.mutable-content` u notifikací s textem, aby se spustila vaše Notification Service Extension — ta je potřeba pro hlášení `delivered` z iOS. Hodnotou `false` ho vypnete.
+                  icon:
+                    type: string
+                    format: uri
+                    description: Pouze Web Push. URL ikony notifikace.
+                  url:
+                    type: string
+                    format: uri
+                    description: Pouze Web Push. URL, kterou váš service worker otevře po kliknutí na notifikaci.
+                  tag:
+                    type: string
+                    description: Pouze Web Push. Tag notifikace (nejde o `tag` zprávy v kořenovém objektu) — novější notifikace se stejným tagem nahradí starší. Pokud má nejvýše 32 znaků `A-Z`, `a-z`, `0-9`, `-`, `_`, posílá se také jako Web Push `Topic`, takže ještě nedoručenou starší notifikaci nahradí už push služba.
+              fbm:
+                type: object
+                description: |
+                  Zpráva uživateli Facebook Messengeru odeslaná z vaší facebookové stránky. Příjemce (`to`) se adresuje pomocí `fbm_psid` — page-scoped ID uživatele, které jste získali, když uživatel vaší stránce napsal jako první. Stránka je `sender` kroku. Nejprve stránku zaregistrujte přes `POST /v1/messenger/credentials` (REST API) — stejně jako telefonní číslo WhatsAppu se přidá mezi vaše odesílatele pro `fbm` spolu se svým přístupovým tokenem. Viz [Facebook Messenger](#tag/fbm).
+
+                  Zprávy přes Messenger se účtují za zprávu (ne za část SMS). Krok s médiem a textem se odešle jako dvě zprávy Messengeru (nejprve médium) a účtuje se jako jedna.
+                required:
+                  - sender
+                properties:
+                  sender:
+                    type: string
+                    description: 'ID facebookové stránky, ze které se zpráva odešle (`recipient.id` zprávy uživatele ve webhooku). Pouze číslice. Pokud v kroku chybí, použije se `sender` z kořenového objektu. Stránka musí být zaregistrovaná jako váš odesílatel pro `fbm` přes `POST /v1/messenger/credentials`; zpráva ze stránky, která zaregistrovaná není, se zamítne.'
+                    example: "104123456789012"
+                  body:
+                    type: string
+                    maxLength: 1000
+                    description: 'Text zprávy. Výchozí hodnota je `body` z kořenového objektu. Text, který je pouze URL obrázku, videa nebo zvukového souboru, se odešle jako toto médium.'
+                  image:
+                    description: 'URL obrázku (nebo `{url, caption}`), odešle se jako příloha. Bez `body` se jako text odešle `caption`.'
+                    oneOf:
+                      - type: string
+                        format: uri
+                      - type: object
+                  video:
+                    description: 'URL videa (nebo `{url, caption}`), odešle se jako příloha.'
+                    oneOf:
+                      - type: string
+                        format: uri
+                      - type: object
+                  audio:
+                    description: 'URL zvukového souboru (nebo `{url, caption}`), odešle se jako příloha.'
+                    oneOf:
+                      - type: string
+                        format: uri
+                      - type: object
+                  document:
+                    description: 'URL souboru (nebo `{url, caption}`), odešle se jako příloha typu soubor.'
+                    oneOf:
+                      - type: string
+                        format: uri
+                      - type: object
+                  quick_replies:
+                    type: array
+                    minItems: 1
+                    maxItems: 13
+                    description: 'Tlačítka rychlé odpovědi pod (poslední) zprávou: název (použije se i jako payload) nebo `{title, payload}`. Volba uživatele přijde do webhooku vaší stránky.'
+                    items:
+                      oneOf:
+                        - type: string
+                          maxLength: 20
+                        - type: object
+                          required:
+                            - title
+                          properties:
+                            title:
+                              type: string
+                              maxLength: 20
+                            payload:
+                              type: string
+                              maxLength: 1000
+                  messaging_type:
+                    type: string
+                    enum:
+                      - RESPONSE
+                      - UPDATE
+                    default: RESPONSE
+                    description: '`messaging_type` Messengeru — `RESPONSE` (odpověď na zprávu uživatele) nebo `UPDATE` (proaktivní zpráva). Obojí je povoleno jen do 24 hodin od poslední zprávy uživatele stránce. Mimo toto okno použijte `tag`.'
+                  tag:
+                    type: string
+                    enum:
+                      - ACCOUNT_UPDATE
+                      - CONFIRMED_EVENT_UPDATE
+                      - POST_PURCHASE_UPDATE
+                      - HUMAN_AGENT
+                    description: 'Tag zprávy (nastaví `messaging_type` `MESSAGE_TAG`) pro zprávu odeslanou později než 24 hodin od poslední zprávy uživatele. Jen pro účel tagu podle pravidel Mety, např. `POST_PURCHASE_UPDATE` pro informaci o objednávce; propagační obsah není povolen.'
+                  notification_type:
+                    type: string
+                    enum:
+                      - REGULAR
+                      - SILENT_PUSH
+                      - NO_PUSH
+                    default: REGULAR
+                    description: 'Notifikace na zařízení uživatele: `REGULAR` (zvuk a vibrace), `SILENT_PUSH` (jen notifikace) nebo `NO_PUSH` (bez notifikace).'
+                  ttl:
+                    type: number
+                    minimum: 0.5
+                    description: 'Doba platnosti v minutách. Pokud je definován další krok flow a `ttl_condition` není během TTL splněna, zpráva pokračuje dalším krokem flow.'
+                  ttl_condition:
+                    type: string
+                    enum:
+                      - sent
+                      - delivered
+                      - seen
+                    default: sent
+                    description: 'Podmínka vyhodnocená po vypršení TTL. Pokud zpráva tohoto stavu již dosáhla, další krok flow se nepoužije. Messenger hlásí jen `sent` (zprávu přijala Meta), takže s `sent` se další krok použije jen tehdy, když zprávu nešlo odeslat, např. mimo 24hodinové okno.'
         payload:
           type: object
           description: |
@@ -491,10 +734,58 @@ components:
           type: boolean
           description: Vynutí, aby si RCS platforma soubor stáhla znovu, i když má jeho kopii v cache.
 
+    IncomingMetaMessage:
+      type: object
+      description: 'Detail příchozí zprávy z Facebook Messengeru (`fbm`) nebo Instagramu (`instagram`). Posílá se jako objekt `fbm`, resp. `instagram`; prázdný objekt u běžné textové zprávy.'
+      properties:
+        reply:
+          type: string
+          enum:
+            - quick_reply
+            - postback
+            - reaction
+          description: 'Druh interakce: `quick_reply` (klepnutí na quick reply), `postback` (klepnutí na tlačítko), `reaction` (reakce na zprávu).'
+        button:
+          type: object
+          description: 'Stisknuté tlačítko: `payload` a `text` (quick reply) nebo `title` (postback).'
+          properties:
+            payload:
+              type: string
+            text:
+              type: string
+            title:
+              type: string
+        reaction:
+          type: object
+          description: 'Reakce: `message_id` zprávy, na kterou uživatel reagoval, a `emoji`.'
+          properties:
+            message_id:
+              type: string
+            emoji:
+              type: string
+        context_message_id:
+          type: string
+          description: 'ID zprávy, na kterou uživatel odpovídá.'
+        reply_to_story:
+          type: object
+          description: 'Příběh Instagramu, na který uživatel odpovídá (`id`, `url`).'
+          properties:
+            id:
+              type: string
+            url:
+              type: string
+        attachments:
+          type: array
+          description: 'Všechny přílohy zprávy, pokud jich má více (první je také v `media`).'
+          items:
+            type: object
+        unsupported_type:
+          type: string
+          description: 'Typ přílohy, který nepodporujeme (např. `share`, `story_mention`, `ig_reel`, `fallback`).'
     IncomingMedia:
       type: object
       description: >-
-        Médium přiložené k příchozí zprávě (WhatsApp/RCS obrázek, video, audio, dokument,
+        Médium přiložené k příchozí zprávě (WhatsApp/RCS/Messenger/Instagram obrázek, video, audio, dokument,
         nálepka, sdílená poloha nebo kontaktní karty). Posílá se pouze tehdy, když příchozí
         zpráva médium obsahuje. U binárních typů je soubor uložen na trvalé veřejné URL
         v poli `url`; pokud se soubor nepodařilo uložit, `url` chybí a místo něj je
@@ -573,37 +864,75 @@ components:
           enum:
             - reply
             - url
-          description: '`reply` pošle hodnotu `postback` zpět jako příchozí zprávu; `url` otevře cílovou URL.'
+            - dial
+            - location
+            - share_location
+            - calendar
+          description: 'Akce tlačítka. `reply` vrátí hodnotu `postback` jako příchozí událost (použijte ji jako klíč v `params._incoming.reply` pro automatickou odpověď nebo spuštění automatizace); `url` otevře webovou stránku; `dial` zahájí hovor na `phone_number`; `location` ukáže místo na mapě (`latitude` + `longitude`, nebo `query`); `share_location` požádá příjemce o sdílení polohy; `calendar` přidá událost do kalendáře. Klepnutí na libovolné tlačítko přijde v příchozím webhooku jako `rcs.button` s `postback`, `text` a `type` (`REPLY` pro `reply`, `ACTION` pro ostatní).'
         text:
           type: string
-          description: Text tlačítka.
+          maxLength: 25
+          description: Text tlačítka (max. 25 znaků).
         postback:
           type: string
-          description: Hodnota vrácená v příchozím webhooku, když příjemce na tlačítko klepne.
+          maxLength: 2048
+          description: Hodnota vrácená v příchozím webhooku (`rcs.button.postback`), když příjemce na tlačítko klepne. Max. 2048 znaků. Pokud chybí, použije se `text` tlačítka. Použijte ji jako klíč v `params._incoming.reply` pro reakci na klepnutí.
         url:
           type: string
           format: uri
           description: Cílová URL (povinná pro tlačítka typu `url`).
         description:
           type: string
-          description: Popis URL akce pro usnadnění přístupnosti.
+          description: 'U `url`: popis akce pro usnadnění přístupnosti. U `calendar`: popis události.'
         webview:
           type: string
           enum:
             - FULL
             - HALF
             - TALL
-          description: Otevře URL v in-app webview dané velikosti místo prohlížeče.
+          description: 'U `url`: otevře URL v in-app webview dané velikosti místo prohlížeče.'
+        phone_number:
+          type: string
+          description: Telefonní číslo k vytočení v mezinárodním formátu (povinné pro tlačítka `dial`).
+        latitude:
+          type: number
+          minimum: -90
+          maximum: 90
+          description: Zeměpisná šířka místa (tlačítka `location`, spolu s `longitude`).
+        longitude:
+          type: number
+          minimum: -180
+          maximum: 180
+          description: Zeměpisná délka místa (tlačítka `location`, spolu s `latitude`).
+        query:
+          type: string
+          description: Hledaný výraz pro mapu, místo souřadnic (tlačítka `location`).
+        label:
+          type: string
+          description: Název místa zobrazený na mapě (tlačítka `location`).
+        start_time:
+          type: string
+          format: date-time
+          description: Začátek události, datum a čas ISO 8601 s časovou zónou (povinné pro tlačítka `calendar`).
+        end_time:
+          type: string
+          format: date-time
+          description: Konec události, datum a čas ISO 8601 s časovou zónou, po `start_time` (povinné pro tlačítka `calendar`).
+        title:
+          type: string
+          description: Název události (povinný pro tlačítka `calendar`).
 
     RcsCard:
       type: object
       properties:
         title:
           type: string
-          description: Titulek karty.
+          maxLength: 200
+          description: Titulek karty (max. 200 znaků).
         description:
           type: string
-          description: Text karty pod titulkem.
+          maxLength: 2000
+          description: Text karty pod titulkem (max. 2000 znaků).
         file:
           type: string
           format: uri
@@ -620,9 +949,24 @@ components:
             - TALL
           default: MEDIUM
           description: Výška média karty.
+        orientation:
+          type: string
+          enum:
+            - VERTICAL
+            - HORIZONTAL
+          default: VERTICAL
+          description: Rozložení karty, jen pro samostatnou `card`. `HORIZONTAL` umístí médium vedle textu.
+        image_alignment:
+          type: string
+          enum:
+            - LEFT
+            - RIGHT
+          default: LEFT
+          description: Strana, na které je médium v kartě `HORIZONTAL`.
         buttons:
           type: array
-          description: Tlačítka zobrazená na kartě.
+          maxItems: 4
+          description: Tlačítka zobrazená na kartě (max. 4).
           items:
             $ref: '#/components/schemas/RcsButton'
 
@@ -715,7 +1059,7 @@ paths:
         - sending
       summary: Odeslání zprávy
       description: |
-        Tento endpoint použijte pro odeslání zprávy jednomu nebo více příjemcům (až 10 příjemců). Pokud chcete použít jiné kanály než SMS (Viber, WhatsApp, RCS atd.), použijte vlastnost `flow`.
+        Tento endpoint použijte pro odeslání zprávy jednomu nebo více příjemcům (až 10 příjemců). Pokud chcete použít jiné kanály než SMS (Viber, WhatsApp, RCS, push notifikace atd.), použijte vlastnost `flow`.
       requestBody:
         required: true
         content:
@@ -844,6 +1188,53 @@ paths:
                         sender: "mybrand_agent"
                         body: "Your boarding pass"
                         image: "https://example.com/boarding-pass.png"
+              RCS carousel with buttons and automations:
+                description: Karusel dvou karet s tlačítky. `MORE_INFO` pošle automatickou odpověď, `BOOK` spustí automatizaci přes její webhook; ostatní klepnutí jdou jen na `callback` zprávy. Spodní tlačítko umožní příjemci sdílet polohu.
+                value:
+                  to:
+                    - phone_number: "420777123456"
+                  flow:
+                    - rcs:
+                        sender: "mybrand_agent"
+                        card_width: "MEDIUM"
+                        carousel:
+                          - title: "City"
+                            description: "Electric, 600 km range"
+                            file: "https://example.com/city.jpg"
+                            height: "MEDIUM"
+                            buttons:
+                              - type: "reply"
+                                text: "More info"
+                                postback: "MORE_INFO"
+                              - type: "reply"
+                                text: "Book a test drive"
+                                postback: "BOOK"
+                          - title: "Family"
+                            description: "7 seats, all-wheel drive"
+                            file: "https://example.com/family.jpg"
+                            buttons:
+                              - type: "dial"
+                                text: "Call us"
+                                phone_number: "+420777000111"
+                              - type: "location"
+                                text: "Showroom"
+                                latitude: 50.0755
+                                longitude: 14.4378
+                              - type: "calendar"
+                                text: "Save the date"
+                                title: "Open day"
+                                start_time: "2026-12-05T10:00:00+01:00"
+                                end_time: "2026-12-05T16:00:00+01:00"
+                        buttons:
+                          - type: "share_location"
+                            text: "Share location"
+                  params:
+                    _incoming:
+                      reply:
+                        MORE_INFO:
+                          rcs: "Thanks! Our specialist will contact you today."
+                        BOOK:
+                          callback: "https://example.com/hooks/test-drive"
               WhatsApp image with caption:
                 description: Obrázek odeslaný jako WhatsApp session zpráva. Tělo se použije jako popisek obrázku.
                 value:
@@ -854,6 +1245,90 @@ paths:
                         sender: "514578330250514"
                         body: "Your QR code"
                         image: "https://example.com/qr.png"
+              Push notification with SMS fallback:
+                description: Nejprve se odešle push notifikace, a to na všechny push tokeny příjemce. Pokud ji vůbec nejde předat FCM ani push službě prohlížeče, SMS se odešle okamžitě. Pokud aplikace do 5 minut nenahlásí `delivered` přes `/push/status`, odešle se SMS. S výchozí `ttl_condition` `sent` by se SMS odeslala jen tehdy, když by push notifikaci nešlo předat.
+                value:
+                  to:
+                    - phone_number: "420777123456"
+                      push_fcm: "fMEP0vJqS0yGq7bH4mZxQ1:APA91bE7cRk2..."
+                      push_web: "eyJlbmRwb2ludCI6Imh0dHBzOi8vZmNtLmdvb2dsZWFwaXMuY29tL2ZjbS9zZW5kL2NYazJRM2RFWW05UWVWRTZRVkJCT1RGaVNEUm1UM1ZaIiwiZXhwaXJhdGlvblRpbWUiOm51bGwsImtleXMiOnsicDI1NmRoIjoiQk5kMTRLUEhHdzJCSFVwaDlxN2k3NGo5RGRJZURpVE1HaU1TSnpKc1JzVDVBN0ViOThhOUNkWUZ6X3JTUHBuSVI3SUxqalZYX1pRUlFTN3NIY01aX1V3IiwiYXV0aCI6ImgxMTh2TV82LXZXeXlzczZOZlVZWncifX0"
+                  body: "Your order has shipped"
+                  flow:
+                    - push:
+                        sender: "com.example.app"
+                        title: "Order update"
+                        ttl: 5
+                        ttl_condition: "delivered"
+                    - sms:
+                        body: "Your order has shipped"
+                        sender: "Mojefirma"
+              Push notification with custom data:
+                description: Odesláno do aplikace pro iOS přes APNs. Aplikace dostane `order_id` na nejvyšší úrovni payloadu vedle `aps` spolu s naším `message_id`.
+                value:
+                  to:
+                    - push_apns: "740f4707bebcf74f9b7c25d48e3358945f6aa01da5ddb387462c7eaf61bb78ad"
+                  flow:
+                    - push:
+                        sender: "com.example.app"
+                        title: "Order update"
+                        body: "Your order has shipped"
+                        badge: 1
+                        data:
+                          order_id: "ORD-1001"
+              Android data-only push:
+                description: S `data_only` nemá FCM zpráva blok `notification` — `title`, `body`, `order_id` a `message_id` přijdou v `data` a `FirebaseMessagingService.onMessageReceived` se zavolá i tehdy, když je aplikace na pozadí, takže aplikace může notifikaci zobrazit a nahlásit `delivered`.
+                value:
+                  to:
+                    - push_fcm: "fMEP0vJqS0yGq7bH4mZxQ1:APA91bE7cRk2..."
+                  flow:
+                    - push:
+                        sender: "com.example.app"
+                        title: "Order update"
+                        body: "Your order has shipped"
+                        data_only: true
+                        data:
+                          order_id: "ORD-1001"
+              Web Push notification (PWA):
+                description: Nativní Web Push do PWA. Service worker dostane JSON payload `{title, body, icon, url, tag, message_id}` a notifikaci zobrazí sám.
+                value:
+                  to:
+                    - push_web: "eyJlbmRwb2ludCI6Imh0dHBzOi8vZmNtLmdvb2dsZWFwaXMuY29tL2ZjbS9zZW5kL2NYazJRM2RFWW05UWVWRTZRVkJCT1RGaVNEUm1UM1ZaIiwiZXhwaXJhdGlvblRpbWUiOm51bGwsImtleXMiOnsicDI1NmRoIjoiQk5kMTRLUEhHdzJCSFVwaDlxN2k3NGo5RGRJZURpVE1HaU1TSnpKc1JzVDVBN0ViOThhOUNkWUZ6X3JTUHBuSVI3SUxqalZYX1pRUlFTN3NIY01aX1V3IiwiYXV0aCI6ImgxMTh2TV82LXZXeXlzczZOZlVZWncifX0"
+                  flow:
+                    - push:
+                        sender: "com.example.app"
+                        title: "New message"
+                        body: "You have a new message from support"
+                        icon: "https://example.com/icon-192.png"
+                        url: "https://example.com/inbox"
+                        tag: "inbox"
+              Facebook Messenger message:
+                description: 'Odpověď uživateli, který napsal vaší facebookové stránce. `fbm_psid` pochází z webhooku stránky, `sender` je ID stránky.'
+                value:
+                  to:
+                    - fbm_psid: "6789012345678901"
+                  flow:
+                    - fbm:
+                        sender: "104123456789012"
+                        body: "Your order ORD-1001 has been shipped."
+              Facebook Messenger with SMS fallback:
+                description: 'Informace o objednávce s tagem zprávy (mimo 24hodinové okno), obrázkem a rychlými odpověďmi. Pokud zprávu nelze do Messengeru odeslat, odešle se SMS.'
+                value:
+                  to:
+                    - fbm_psid: "6789012345678901"
+                      phone_number: "420777123456"
+                  flow:
+                    - fbm:
+                        sender: "104123456789012"
+                        body: "Your order ORD-1001 has been shipped."
+                        tag: POST_PURCHASE_UPDATE
+                        image: "https://example.com/parcel.jpg"
+                        quick_replies:
+                          - "Track parcel"
+                          - title: "Contact support"
+                            payload: "SUPPORT"
+                        ttl: 5
+                    - sms:
+                        body: "Your order ORD-1001 has been shipped."
       responses:
         '200':
           description: Zprávy byly úspěšně odeslány
@@ -1301,6 +1776,156 @@ paths:
                     description: Podporován je pouze Content-Type:application/x-www-form-urlencoded
                     example: 'Unsupported Media Type '
 
+  /push/status:
+    post:
+      x-mint:
+        metadata:
+          sidebarTitle: "Nahlásit stav push"
+      security: [] # Bez API klíče: volá ho mobilní aplikace nebo service worker, které váš API klíč nesmí nikdy obsahovat.
+      tags:
+        - push
+      summary: Nahlásit stav push notifikace
+      description: |
+        Hlásí stav push notifikace z vaší mobilní aplikace nebo service workeru: `delivered` (notifikace dorazila do zařízení), `read` (uživatel viděl obsah v aplikaci) nebo `clicked` (uživatel na notifikaci klepl).
+
+        **Bez API klíče.** Tento endpoint se záměrně volá bez autentizace — váš API klíč je tajný a nikdy nesmí být součástí mobilní aplikace, PWA ani service workeru. Notifikaci identifikuje pouze `message_id` z jejího payloadu (FCM: `data.message_id`; APNs: klíč `message_id` na nejvyšší úrovni vedle `aps`; Web Push: `message_id` v JSON payloadu).
+
+        Hlášení se přijme k asynchronnímu zpracování — na platné tělo požadavku vždy odpovíme `202`. Neznámá `message_id`, zprávy, které nebyly odeslány jako push notifikace, a návrat do nižšího stavu (např. `delivered` po `clicked`) se tiše ignorují. Platné hlášení aktualizuje stav zprávy (`delivered` → `delivered`, `read` → `seen`, `clicked` → `clicked`) a odešle váš webhook se stejným `result` (viz [Webhooky](#tag/Webhooks)). Rozhoduje také o `ttl_condition` dalšího kroku flow, např. nahlášené `delivered` zastaví záložní SMS.
+
+        CORS je povolený (`Access-Control-Allow-Origin: *`), takže service worker nebo webová stránka ho může volat přímo s `Content-Type: application/json`.
+
+        ### Odkud stav hlásit
+
+        - **iOS** — `delivered` z Notification Service Extension (`didReceive(_:withContentHandler:)`; spustí se díky `mutable_content`, které je ve výchozím stavu zapnuté), `clicked` z `userNotificationCenter(_:didReceive:withCompletionHandler:)` po klepnutí na notifikaci, `read`, když aplikace zobrazí obsah v popředí.
+        - **Android** — `delivered` z `FirebaseMessagingService.onMessageReceived`, `clicked` z aktivity otevřené klepnutím na notifikaci, `read`, když aplikace zobrazí obsah. Notifikace aplikace běžící na pozadí jdou rovnou do systémové lišty a `onMessageReceived` se nezavolá — pro hlášení doručení na pozadí nastavte v kroku `push` `data_only: true` a notifikaci zobrazte v `onMessageReceived` sami.
+        - **PWA** — `delivered` z události `push` v service workeru (notifikaci zobrazte přes `showNotification()` a hlášení pošlete uvnitř `event.waitUntil(...)`), `clicked` z události `notificationclick` (a otevřete `url`). U nativního Web Push je payload vždy jen data pro service worker, který musí notifikaci zobrazit sám přes `showNotification()`. U Firebase (FCM token) je `message_id` v `data.message_id`.
+
+        ### Příklad service workeru (nativní Web Push)
+
+        ```js
+        const STATUS_URL = 'https://api.smsmngr.com/v2/push/status';
+
+        function report(message_id, status) {
+          return fetch(STATUS_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ message_id, status })
+          }).catch(() => {});
+        }
+
+        self.addEventListener('push', (event) => {
+          const msg = event.data.json(); // {title, body, icon, image, url, tag, data, message_id}
+          event.waitUntil(Promise.all([
+            self.registration.showNotification(msg.title, {
+              body: msg.body,
+              icon: msg.icon,
+              image: msg.image,
+              tag: msg.tag,
+              data: { url: msg.url, message_id: msg.message_id }
+            }),
+            report(msg.message_id, 'delivered')
+          ]));
+        });
+
+        self.addEventListener('notificationclick', (event) => {
+          event.notification.close();
+          const { url, message_id } = event.notification.data || {};
+          event.waitUntil(Promise.all([
+            report(message_id, 'clicked'),
+            url ? clients.openWindow(url) : Promise.resolve()
+          ]));
+        });
+        ```
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - message_id
+                - status
+              properties:
+                message_id:
+                  type: string
+                  pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(-[0-9]{1,4})?$'
+                  description: '`message_id` z payloadu notifikace — UUID, u zpráv odeslaných přes `/messages` s příponou `-<index_příjemce>`.'
+                  example: "0d9c4f1e-7a7b-4c43-9a55-2f0e8a4d1b6c"
+                status:
+                  type: string
+                  enum:
+                    - delivered
+                    - read
+                    - clicked
+                  description: '`delivered` — notifikace dorazila do zařízení; `read` — uživatel viděl obsah (hlásí se jako `seen`); `clicked` — uživatel na notifikaci klepl.'
+                timestamp:
+                  type: integer
+                  minimum: 0
+                  description: Unix timestamp (v sekundách) okamžiku, kdy k události došlo. Nepovinné — pokud chybí, je starší než 7 dní nebo je v budoucnosti, použije se čas hlášení.
+                  example: 1767225600
+            examples:
+              Delivered:
+                value:
+                  message_id: "0d9c4f1e-7a7b-4c43-9a55-2f0e8a4d1b6c"
+                  status: "delivered"
+              Clicked with timestamp:
+                value:
+                  message_id: "0d9c4f1e-7a7b-4c43-9a55-2f0e8a4d1b6c"
+                  status: "clicked"
+                  timestamp: 1767225600
+              Read (message sent via /messages):
+                value:
+                  message_id: "0d9c4f1e-7a7b-4c43-9a55-2f0e8a4d1b6c-1"
+                  status: "read"
+      responses:
+        '202':
+          description: Hlášení přijato k asynchronnímu zpracování
+          headers:
+            Access-Control-Allow-Origin:
+              description: Vždy `*`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accepted:
+                    type: boolean
+              example:
+                accepted: true
+        '400':
+          description: Neplatné tělo požadavku
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  rejected:
+                    type: boolean
+                  message:
+                    type: string
+                    description: Chybová zpráva.
+              example:
+                rejected: true
+                message: Invalid request body
+        '503':
+          description: Dočasně nedostupné, zkuste to znovu později
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  rejected:
+                    type: boolean
+                  message:
+                    type: string
+                    description: Chybová zpráva.
+              example:
+                rejected: true
+                message: Service temporarily unavailable
+
 x-webhooks:
   sentMessage:
     post:
@@ -1309,6 +1934,8 @@ x-webhooks:
       summary: Webhook odeslané zprávy
       description: |
         Tento webhook vám posílá informace o odeslaných zprávách. Můžete jej použít pro uložení informací o odeslaných zprávách, jako je message_id, gateway, timestamp, payload atd.
+
+        Požadavek nese hlavičku `X-Request-Id` — identifikátor doručení odvozený z událostí v požadavku, takže stejná dávka doručená znovu má stejné ID. Pokud má API klíč secret pro podepisování webhooků (`callback_secret` v REST API `/apikey/me`), nese požadavek i hlavičku `X-Request-Signature`: HMAC-SHA256 surového těla požadavku s klíčem `callback_secret`, zapsaný jako 64 malých hexadecimálních znaků. Podpis ověřujte nad tělem přesně tak, jak dorazilo.
       requestBody:
         required: true
         content:
@@ -1326,7 +1953,7 @@ x-webhooks:
                     description: Unikátní identifikátor zprávy. (Pokud používáte endpoint `/messages`, obdržíte `message_id` s připojenou příponou `-<index_příjemce>`.)
                     example: "e27ff0ac-87b5-4e1d-b644-5fc6029e2a11"
                   gateway:
-                    description: Použité `flow` zprávy.
+                    description: Použité `flow` zprávy (`push` pro push notifikace, `fbm` pro Facebook Messenger).
                     type: string
                     enum:
                       - sms
@@ -1334,6 +1961,8 @@ x-webhooks:
                       - whatsapp_text
                       - whatsapp_template
                       - rcs
+                      - push
+                      - fbm
                     example: sms
                   timestamp:
                     type: integer
@@ -1352,7 +1981,7 @@ x-webhooks:
                         type: string
                         example: "420777123456"
                   result:
-                    description: Výsledek odeslání zprávy. Nejprve obdržíte stav `sent`, poté následují další stavy. Pokud je zpráva `rejected`, znamená to, že zpráva nebyla vůbec odeslána (typickým důvodem je nedostatečný kredit nebo neplatné telefonní číslo).
+                    description: Výsledek odeslání zprávy. Nejprve obdržíte stav `sent`, poté následují další stavy. Pokud je zpráva `rejected`, znamená to, že zpráva nebyla vůbec odeslána (typickým důvodem je nedostatečný kredit nebo neplatné telefonní číslo). U push notifikací se `delivered`, `seen` a `clicked` posílají, když je vaše aplikace nahlásí přes `/push/status`.
                     type: string
                     enum:
                       - delivered
@@ -1362,6 +1991,7 @@ x-webhooks:
                       - sending
                       - sent
                       - seen
+                      - clicked
                   result_info:
                     type: string
                     description: |
@@ -1369,13 +1999,15 @@ x-webhooks:
 
                       Doplňující informace k výsledku ve formátu "[kód] Popis". SmsManager ho vyplňuje u zamítnutých zpráv (`result: rejected`):
                       - `[302] Invalid number` — neplatné telefonní číslo
-                      - `[303] Rejected destination` — odesílání na tuto destinaci není povoleno
-                      - `[304] Blacklisted / opted-out` — příjemce je na blacklistu nebo se odhlásil
+                      - `[303] Rejected destination` — odesílání na tuto destinaci není povoleno, nebo ji zakazuje omezení destinací API klíče
+                      - `[304] Blacklisted` — příjemce je na blacklistu nebo se odhlásil
                       - `[305] Invalid message` — neplatná zpráva
-                      - `[306] Max messages per recipient reached` — dosažen maximální počet zpráv pro příjemce
+                      - `[306] Reached max messages per recipient in short period of time` — příliš mnoho zpráv stejnému příjemci v krátkém čase
                       - `[307] Insufficient credit` — nedostatečný kredit
+                      - `[308] Blocked request origin` — požadavek přišel ze zablokované IP adresy
+                      - `[309] Not approved` — zpráva čekala na schválení a schválena nebyla
 
-                      Může obsahovat i chybu od poskytovatele kanálu (hlavně WhatsApp). Taková hodnota může obsahovat jen kód v hranatých závorkách nebo jen popis.
+                      U `failed` obsahuje popis chyby jen u WhatsAppu, Facebook Messengeru a push notifikací (chyba hlášená pro váš vlastní účet) a u `TTL expired`. U ostatních kanálů (SMS, Viber, RCS) se `result_info` neposílá. Hodnota od poskytovatele kanálu může obsahovat jen kód v hranatých závorkách nebo jen popis.
                     examples:
                       - "[307] Insufficient credit"
                       - "[131042] There was an error related to your payment method"
@@ -1468,6 +2100,36 @@ x-webhooks:
                       count:
                         description: Počet částí (kolik zpráv bylo odesláno).
                         type: integer
+                  push:
+                    type: object
+                    description: 'Push notifikace (`gateway: push`).'
+                    properties:
+                      sender:
+                        description: 'Push odesílatel (aplikace), ze kterého se notifikace odeslala.'
+                        type: string
+                      price_czk:
+                        description: 'Cena zprávy v CZK.'
+                        type: number
+                      price_eur:
+                        description: 'Cena zprávy v EUR.'
+                        type: number
+                      count:
+                        description: 'Počet účtovaných zpráv (vždy `1`).'
+                        type: integer
+                      invalid_devices:
+                        description: 'Push tokeny, které push služba odmítla jako již neplatné (aplikace odinstalována, odběr vypršel). Odeberte je ze svého backendu. Uvádí se, jen pokud nějaké jsou.'
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            platform:
+                              type: string
+                              enum:
+                                - fcm
+                                - apns
+                                - webpush
+                            token:
+                              type: string
             examples:
               Message delivered:
                 value:
@@ -1482,6 +2144,24 @@ x-webhooks:
                       phone_number: "420777123456"
                     result: delivered
                     result_info: "[0] Delivered"
+              Push notification with an invalid token:
+                value:
+                  - request_id: "bc36f3d1-d284-463a-921b-a3560c154649"
+                    message_id: "e27ff0ac-87b5-4e1d-b644-5fc6029e2a11"
+                    gateway: push
+                    timestamp: 1700000000
+                    type: outgoing
+                    to:
+                      phone_number: "420777123456"
+                    result: sent
+                    push:
+                      sender: "com.example.app"
+                      price_czk: 0.1
+                      price_eur: 0.004
+                      count: 1
+                      invalid_devices:
+                        - platform: "apns"
+                          token: "740f4707bebcf74f9b7c25d48e3358945f6aa01da5ddb387462c7eaf61bb78ad"
               Message rejected insufficient credit:
                 value:
                   - request_id: "bc36f3d1-d284-463a-921b-a3560c154649"
@@ -1493,11 +2173,23 @@ x-webhooks:
                       phone_number: "420777123456"
                     result: rejected
                     result_info: "[307] Insufficient credit"
+              Push notification clicked:
+                value:
+                  - request_id: "bc36f3d1-d284-463a-921b-a3560c154649"
+                    message_id: "0d9c4f1e-7a7b-4c43-9a55-2f0e8a4d1b6c"
+                    gateway: push
+                    timestamp: 1767225600
+                    type: outgoing
+                    to:
+                      phone_number: "420777123456"
+                    result: clicked
   incomingReplyMessage:
     post:
       tags:
         - Webhooks
       summary: Webhook příchozí odpovědi
+      description: |
+        Požadavek nese hlavičku `X-Request-Id` — identifikátor doručení odvozený z událostí v požadavku, takže stejná dávka doručená znovu má stejné ID. Pokud má API klíč secret pro podepisování webhooků (`callback_secret` v REST API `/apikey/me`), nese požadavek i hlavičku `X-Request-Signature`: HMAC-SHA256 surového těla požadavku s klíčem `callback_secret`, zapsaný jako 64 malých hexadecimálních znaků. Podpis ověřujte nad tělem přesně tak, jak dorazilo.
       requestBody:
         required: true
         content:
@@ -1527,6 +2219,8 @@ x-webhooks:
                       - viber
                       - whatsapp
                       - rcs
+                      - fbm
+                      - instagram
                   timestamp:
                     description: Timestamp zprávy v Unix formátu. Jde o čas, kdy odesílatel zprávu odeslal (pokud tato informace není k dispozici, obdržíte čas přijetí zprávy naším systémem).
                     type: integer
@@ -1549,6 +2243,12 @@ x-webhooks:
                     example: "Thank you!"
                   media:
                     $ref: '#/components/schemas/IncomingMedia'
+                  fbm:
+                    description: 'Detail zprávy z Facebook Messengeru (jen pro `gateway: fbm`).'
+                    $ref: '#/components/schemas/IncomingMetaMessage'
+                  instagram:
+                    description: 'Detail zprávy z Instagramu (jen pro `gateway: instagram`).'
+                    $ref: '#/components/schemas/IncomingMetaMessage'
             examples:
               Incoming reply message:
                 value:
@@ -1586,6 +2286,8 @@ x-webhooks:
       tags:
         - Webhooks
       summary: Webhook příchozí zprávy
+      description: |
+        Požadavek nese hlavičku `X-Request-Id` — identifikátor doručení odvozený z událostí v požadavku, takže stejná dávka doručená znovu má stejné ID. Pokud má API klíč secret pro podepisování webhooků (`callback_secret` v REST API `/apikey/me`), nese požadavek i hlavičku `X-Request-Signature`: HMAC-SHA256 surového těla požadavku s klíčem `callback_secret`, zapsaný jako 64 malých hexadecimálních znaků. Podpis ověřujte nad tělem přesně tak, jak dorazilo.
       requestBody:
         required: true
         content:
@@ -1603,6 +2305,8 @@ x-webhooks:
                       - viber
                       - whatsapp
                       - rcs
+                      - fbm
+                      - instagram
                   timestamp:
                     description: Timestamp zprávy v Unix formátu. Jde o čas, kdy odesílatel zprávu odeslal (pokud tato informace není k dispozici, obdržíte čas přijetí zprávy naším systémem).
                     type: integer
@@ -1623,6 +2327,12 @@ x-webhooks:
                     type: string
                   media:
                     $ref: '#/components/schemas/IncomingMedia'
+                  fbm:
+                    description: 'Detail zprávy z Facebook Messengeru (jen pro `gateway: fbm`).'
+                    $ref: '#/components/schemas/IncomingMetaMessage'
+                  instagram:
+                    description: 'Detail zprávy z Instagramu (jen pro `gateway: instagram`).'
+                    $ref: '#/components/schemas/IncomingMetaMessage'
             examples:
               Incoming message:
                 value:
@@ -1632,6 +2342,28 @@ x-webhooks:
                     sender: "420777123456"
                     recipient: "420777654321"
                     body: "Hello, I have a question."
+              Incoming Facebook Messenger message:
+                value:
+                  - gateway: fbm
+                    timestamp: 1700000000
+                    type: incoming
+                    sender: "6789012345678901"
+                    recipient: "104123456789012"
+                    body: "Dobrý den, máte skladem velikost M?"
+                    fbm: {}
+              Incoming Instagram quick reply:
+                value:
+                  - gateway: instagram
+                    timestamp: 1700000000
+                    type: incoming
+                    sender: "5550001112223334"
+                    recipient: "17841400000000001"
+                    body: "M"
+                    instagram:
+                      reply: quick_reply
+                      button:
+                        payload: "SIZE_M"
+                        text: "M"
               Incoming message with media:
                 value:
                   - gateway: whatsapp
@@ -1657,3 +2389,69 @@ tags:
       - `/message/priority` pro odeslání prioritní zprávy (zpracována prioritní frontou)
       - `/messages` pro odeslání více zpráv (až 10 zpráv najednou)
       - `/simple/message` pro odeslání jednoduché zprávy (GET a POST)
+  - name: push
+    x-displayName: Push notifikace
+    description: |
+      Posílejte push notifikace do své mobilní aplikace (Android, iOS) nebo PWA pomocí kanálu flow `push`, volitelně se záložní SMS.
+
+      ### 1. Nahrajte přístupové údaje
+
+      Přístupové údaje své aplikace nahrajte jednou přes `POST /v1/push/credentials` v [REST API](https://rest-api.smsmngr.com/v1):
+      - **FCM** (Android, PWA s Firebase) — JSON servisního účtu Google z konzole Firebase (Project settings → Service accounts → Generate new private key),
+      - **APNs** (iOS) — autentizační klíč pro token-based auth (`.p8`) z Apple Developer → Keys spolu s jeho Key ID, vaším Team ID a bundle ID aplikace,
+      - **Web Push** (PWA bez Firebase) — pár klíčů VAPID, který vám můžeme vygenerovat. Vaše PWA předá VAPID `public_key` do `PushManager.subscribe()` jako `applicationServerKey`.
+
+      Přístupové údaje patří **odesílateli** — jedné aplikaci, např. podle jejího bundle ID `com.example.app`. Jeden odesílatel drží údaje FCM, APNs i Web Push téže aplikace (její verze pro Android, iOS a web); máte-li více aplikací, zaregistrujte pro každou vlastního odesílatele. S push odesílateli hlavního klíče mohou posílat i podřízené klíče, které sdílejí jeho odesílatele.
+
+      ### 2. Získejte tokeny
+
+      Vaše aplikace se přihlásí k odběru push notifikací a uloží své tokeny spolu s telefonním číslem uživatele ve vašem backendu — jako řetězce ve formátu příjemce (`to`) z `/message`: `push_fcm`, `push_apns` (hex) a `push_web` (base64url z `PushSubscription.toJSON()`). API klíč do aplikace nikdy nevkládejte.
+
+      ### 3. Odešlete zprávu
+
+      Zprávu odešlete ze svého serveru s krokem flow `push` a tokeny v `to`. V `sender` kroku uveďte aplikaci. Notifikace jde na všechny push tokeny příjemce; `platform` ji omezí na jednu push službu. Pro záložní SMS přidejte krok `sms` a v kroku `push` nastavte `ttl` a `ttl_condition` (viz příklad *Push notification with SMS fallback* u `/message`). Push notifikace se účtují za zprávu.
+
+      ### 4. Obsah notifikace
+
+      Každá notifikace nese naše `message_id`, aby aplikace mohla nahlásit její stav:
+      - **FCM** — v `data.message_id` (všechny hodnoty v `data` jsou řetězce; s `data_only` jsou v `data` také `title`, `body` a `image`),
+      - **APNs** — v klíči `message_id` na nejvyšší úrovni vedle `aps` (na nejvyšší úroveň se přidávají i klíče z `data`),
+      - **Web Push** — v JSON payloadu `{title, body, icon, image, url, tag, data, message_id}`. Payload jsou vždy jen data pro service worker, který musí notifikaci zobrazit sám přes `showNotification()`.
+
+      ### 5. Hlaste stav
+
+      Aplikace nebo service worker hlásí `delivered`, `read` a `clicked` na `POST /push/status` — bez API klíče. Stav se předá do vašeho webhooku a vyhodnotí v `ttl_condition` dalšího kroku flow. Tokeny, které push služba odmítne jako již neplatné (aplikace byla odinstalována, odběr vypršel), hlásí webhook v `push.invalid_devices` — odeberte je ze svého backendu.
+  - name: fbm
+    x-displayName: Facebook Messenger
+    description: |
+      Posílejte zprávy uživatelům Facebook Messengeru ze své facebookové stránky pomocí kanálu flow `fbm`, volitelně se záložní SMS.
+
+      ### 1. Zaregistrujte stránku
+
+      Jednou zaregistrujte svou stránku přes `POST /v1/messenger/credentials` v [REST API](https://rest-api.smsmngr.com/v1) — stejně jako se registruje telefonní číslo WhatsAppu. Nejjednodušší je připojit stránku v aplikaci SmsManager (Odesílatelé → Nový odesílatel → Facebook Messenger) přes Facebook Login; přes API pošlete `page_id` s `user_access_token` z Facebook Login nebo s dlouhodobým page access tokenem v `access_token`. Ověříme, že token patří k dané stránce, přidáme stránku mezi vaše odesílatele pro `fbm` (i s tokenem) a nasdílíme ji vašim podklíčům, které sdílejí odesílatele. Zaregistrovat můžete více stránek.
+
+      ### 2. Získejte PSID
+
+      Stránka může uživateli napsat až poté, co uživatel napsal stránce jako první. Zprávy uživatelů zaregistrované stránce přicházejí do vašeho webhooku příchozích zpráv s `gateway: fbm`: page-scoped ID uživatele (PSID) je v `sender`, ID vaší stránky v `recipient`, quick reply, postback tlačítka a reakce v objektu `fbm` a přílohy v `media`. Zprávy jsou také v inboxu a v chatu. Uložte si PSID ve svém backendu jako `fbm_psid` spolu se stránkou. PSID patří k jedné stránce — tentýž uživatel má na jiné stránce jiné PSID.
+
+      ### 3. Odešlete
+
+      Odešlete zprávu s krokem flow `fbm`: ID stránky v jeho `sender` a `fbm_psid` v `to`. Do 24 hodin od poslední zprávy uživatele můžete poslat cokoli (`messaging_type` `RESPONSE` nebo `UPDATE`). Později je povolena jen zpráva s `tag`, a to jen pro účel tagu. Zpráva mimo okno bez tagu skončí chybou `[10/2018278]`; pro záložní SMS přidejte krok `sms` (viz příklad *Facebook Messenger with SMS fallback* u `/message`).
+
+      ### 4. Stav
+
+      Webhook nahlásí `sent`, jakmile zprávu přijme Meta, nebo `failed` s důvodem od Mety, a `delivered`, jakmile Messenger zprávu doručí. Potvrzení o přečtení se zatím nehlásí. Odpověď uživatele na doručenou zprávu se k ní přiřadí (`request_id`, `message_id` a `payload` původní zprávy) a funguje s ní i `params._incoming`.
+  - name: instagram
+    x-displayName: Instagram
+    description: |
+      Přijímejte přímé zprávy (Direct) svého profesionálního účtu Instagramu do svého webhooku příchozích zpráv, inboxu a chatu — stejně jako zprávy WhatsAppu.
+
+      ### 1. Zaregistrujte účet
+
+      Účet Instagramu musí být připojený k facebookové stránce. Zaregistrujte ho jednou přes `POST /v1/instagram/credentials` v [REST API](https://rest-api.smsmngr.com/v1) s `page_id` stránky a s `user_access_token` z Facebook Login nebo s page access tokenem v `access_token`. Ověříme token, zjistíme připojený účet Instagramu a přihlásíme naši aplikaci Meta k webhookům stránky.
+
+      ### 2. Přijímejte zprávy
+
+      Zprávy přicházejí do webhooku příchozích zpráv s `gateway: instagram`: Instagram-scoped ID uživatele (IGSID) je v `sender`, ID vašeho účtu Instagramu v `recipient`, odpověď na příběh, quick reply, postback tlačítka a reakce v objektu `instagram` a přílohy v `media`. Sdílené příspěvky, zmínky v příbězích a reels mají v objektu `instagram` typ `unsupported_type`.
+
+      Odesílání zpráv do Instagramu zatím není k dispozici.
