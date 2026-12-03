@@ -1,7 +1,7 @@
 ---
 title: "Účtování zpráv podle kanálu"
 sidebarTitle: "Účtování zpráv"
-description: "Za co a kdy platíte u SMS, WhatsAppu, RCS a Viberu. SMS se účtuje při odeslání, RCS a Viber jen při doručení, WhatsApp kombinuje poplatek SmsManageru a poplatek Meta. Jak funguje cena podle objemu."
+description: "Za co a kdy platíte u SMS, WhatsAppu, RCS a Viberu. SMS se účtuje při odeslání, RCS a Viber jen při doručení, WhatsApp kombinuje poplatek SmsManageru a poplatek Meta. Jak funguje cena podle objemu a tarify se zahrnutými zprávami."
 ---
 
 Každý kanál má jiná pravidla účtování. U SMS platíte za každou **odeslanou** zprávu bez ohledu na to, zda byla doručena. U RCS a Viberu platíte jen za **doručené** zprávy. WhatsApp kombinuje obojí: malý poplatek SmsManageru za odeslání a poplatek Meta za doručení.
@@ -113,6 +113,16 @@ Jak nastavit platnost zprávy a záložní SMS, popisuje návod [Odeslání Vibe
 
 ---
 
+## Push notifikace a Messenger
+
+Push notifikace a zprávy přes Facebook Messenger se účtují **za zprávu**, ne za část SMS. Délka textu tedy cenu nemění.
+
+Krok Messengeru s médiem a textem se odešle jako dvě zprávy Messengeru, ale účtuje se jako jedna.
+
+Pro push notifikace si můžete objednat [tarif](#tarify) se zahrnutými zprávami. Jak oba kanály nastavit, popisují průvodci [Odesílání push notifikací](/guides/send-push) a [Facebook Messenger a Instagram](/guides/send-messenger).
+
+---
+
 ## Cena podle objemu
 
 Cena zprávy se snižuje s objemem odeslaných zpráv. Objem se počítá vždy za **kalendářní měsíc**.
@@ -137,6 +147,26 @@ Cenová úroveň se přepočítává každý den **o půlnoci (UTC)**:
 
 Pro zjednodušení se cena uvádí vždy jako jedna cena pro všechny operátory v destinaci. Vychází z váženého průměru cen jednotlivých operátorů.
 
+Svou aktuální cenovou úroveň a počty zpráv odeslaných tento měsíc zjistíte přes `GET /credit` s parametrem `detail=pricelevels`. Podrobnosti najdete v konceptu [Kredit a účtování](/concepts/credit-billing#stav-kreditu-a-cenové-úrovně).
+
+---
+
+## Tarify
+
+Tarif je placená služba s měsíčním paušálem, který obsahuje daný počet zpráv jednoho kanálu. Například tarif `plan_push_0_1000` obsahuje 1 000 push notifikací na každé zúčtovací období.
+
+- **Zahrnuté zprávy** se při odeslání neúčtují.
+- **Zprávy nad tento počet** se účtují z kreditu podle běžného ceníku.
+- **Nevyčerpané zprávy** se do dalšího zúčtovacího období nepřevádějí.
+- **Pro jeden kanál** může mít účet jen jeden tarif.
+- **Tarif je aktivní ihned** po objednání.
+
+Dostupné tarify vrací `GET /credit/services` a objednáte je přes `POST /credit/order`. Tarif může objednat jen účet, který vlastní kredit, tedy ne podřízený klíč se sdíleným kreditem. Postup popisuje průvodce [Objednání odesílatelů a čísel](/guides/order-services#tarify).
+
+<Note>
+  Postpaid účty kredit na objednávku nepotřebují. Paušál tarifu ani poplatky za ostatní placené služby se jim neodečítají z kreditu, ale vyúčtují se fakturou.
+</Note>
+
 ---
 
 ## Další kroky
@@ -148,6 +178,10 @@ Pro zjednodušení se cena uvádí vždy jako jedna cena pro všechny operátory
 
   <Card title="Dobíjení kreditu" icon="bolt" href="/concepts/credit-topup">
     Bankovní převod, platební karta, automatické dobíjení a měsíční fakturace.
+  </Card>
+
+  <Card title="Objednání služeb" icon="cart-shopping" href="/guides/order-services">
+    Jak přes REST API objednat odesílatele, číslo nebo tarif.
   </Card>
 
   <Card title="Kanály" icon="layer-group" href="/concepts/channels">

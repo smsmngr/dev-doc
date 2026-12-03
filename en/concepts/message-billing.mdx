@@ -1,7 +1,7 @@
 ---
 title: "Message billing by channel"
 sidebarTitle: "Message billing"
-description: "What you pay for, and when, on SMS, WhatsApp, RCS, and Viber. SMS is charged on sending, RCS and Viber only on delivery, and WhatsApp combines an SmsManager fee with a Meta fee. How volume pricing works."
+description: "What you pay for, and when, on SMS, WhatsApp, RCS, and Viber. SMS is charged on sending, RCS and Viber only on delivery, and WhatsApp combines an SmsManager fee with a Meta fee. How volume pricing and plans with included messages work."
 ---
 
 Each channel has its own billing rules. For SMS, you pay for every **sent** message whether or not it is delivered. For RCS and Viber, you pay only for **delivered** messages. WhatsApp combines both: a small SmsManager fee on sending and a Meta fee on delivery.
@@ -113,6 +113,16 @@ To set message validity and an SMS fallback, see the [Send a Viber message](/gui
 
 ---
 
+## Push notifications and Messenger
+
+Push notifications and Facebook Messenger messages are charged **per message**, not per SMS part. The length of the text therefore doesn't change the price.
+
+A Messenger step with media and text is sent as two Messenger messages but charged as one.
+
+For push notifications, you can order a [plan](#plans) with included messages. To set up both channels, see the [Sending push notifications](/guides/send-push) and [Facebook Messenger and Instagram](/guides/send-messenger) guides.
+
+---
+
 ## Volume pricing
 
 The message price decreases with the volume of messages you send. Volume is always counted per **calendar month**.
@@ -137,6 +147,26 @@ Your price tier is recalculated every day **at midnight (UTC)**:
 
 For simplicity, the price is always shown as a single price for all carriers in a destination. It is based on a weighted average of the individual carriers' prices.
 
+To see your current price tier and the number of messages you have sent this month, call `GET /credit` with the `detail=pricelevels` parameter. For details, see the [Credit and billing](/concepts/credit-billing#credit-balance-and-price-tiers) concept.
+
+---
+
+## Plans
+
+A plan is a paid service with a monthly fee that includes a given number of messages on one channel. For example, the `plan_push_0_1000` plan includes 1,000 push notifications for every billing period.
+
+- **Included messages** aren't charged when sent.
+- **Messages beyond that number** are charged from your credit at the regular price list price.
+- **Unused messages** don't carry over to the next billing period.
+- **For one channel**, an account can have only one plan.
+- **A plan is active immediately** after you order it.
+
+`GET /credit/services` returns the available plans, and you order them with `POST /credit/order`. Only the account that owns the credit can order a plan, so not a child key with shared credit. See the [Ordering senders and numbers](/guides/order-services#plans) guide for the steps.
+
+<Note>
+  Postpaid accounts don't need credit to place an order. Neither the plan fee nor the fees for other paid services are deducted from their credit. They are billed by invoice instead.
+</Note>
+
 ---
 
 ## Next steps
@@ -148,6 +178,10 @@ For simplicity, the price is always shown as a single price for all carriers in 
 
   <Card title="Topping up credit" icon="bolt" href="/concepts/credit-topup">
     Bank transfer, payment card, automatic top-up, and monthly invoicing.
+  </Card>
+
+  <Card title="Ordering services" icon="cart-shopping" href="/guides/order-services">
+    How to order a sender, a number, or a plan through the REST API.
   </Card>
 
   <Card title="Channels" icon="layer-group" href="/concepts/channels">

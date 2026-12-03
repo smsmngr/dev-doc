@@ -1,10 +1,14 @@
 ---
 title: "Ordering senders and numbers"
 sidebarTitle: "Ordering services"
-description: "Order a text sender ID, a dedicated number or SIM hosting through the REST API: browse the service catalog, check the price with a dry run, place the order, track your orders and cancel at the end of the paid period."
+description: "Order a text sender ID, a dedicated number, SIM hosting or a plan through the REST API: browse the service catalog, check the price with a dry run, place the order, track your orders and cancel at the end of the paid period."
 ---
 
 A text sender ID, a dedicated virtual number and SIM hosting are paid services. You order them through the REST API. The order fee is deducted from your credit. For how credit works, see the [Credit and billing](/concepts/credit-billing) concept.
+
+You order a plan, a monthly fee with included messages, the same way. See the [Plans](#plans) section.
+
+Postpaid accounts don't need credit. The fee isn't deducted from their credit but billed by invoice.
 
 <Note>
   All endpoints on this page belong to the [REST API](/api-reference/rest/overview). The base URL is `https://rest-api.smsmngr.com/v1` and you send the API key in the `x-api-key` header. Find your API key under [Developers](https://app.smsmanager.com/app/developers/).
@@ -62,6 +66,8 @@ A text sender ID, a dedicated virtual number and SIM hosting are paid services. 
 
     From these three parts you build the flat `service_id` that the order needs: `sender_<platform>_<calling_code>_<variant>`. The text sender for the Czech Republic therefore has the `service_id` `sender_sms_420_alnum`.
 
+    Besides senders, the catalog also contains plans in the `services.plan.<channel>.0.<variant>` branch. Their `service_id` has the form `plan_<channel>_0_<variant>`, for example `plan_push_0_1000`. See the [Plans](#plans) section for details.
+
     Each variant contains these fields:
 
     | Field | Description |
@@ -71,13 +77,14 @@ A text sender ID, a dedicated virtual number and SIM hosting are paid services. 
     | `delay` | Optional information about how long setup takes. |
     | `subject` | Who determines the service subject: `defined`, `assigned` or `order`. |
     | `status` | The optional default status of the service after ordering, for example `new`. |
+    | `plan` | Plans only: `group` (the channel the plan applies to) and `included` (the number of messages included in the fee per billing period). |
     | `prices` | Prices per currency (`czk`, `eur`) with the fields `setup` (setup fee), `monthly` (monthly fee) and optionally `min_interval` (minimum interval, `month` or `year`) or `min_monthly_spend` (minimum monthly spend). |
 
     The `subject` field determines where the service subject, meaning the sender text or phone number, comes from:
 
     | `subject` | What it means | What you send in the order |
     | --- | --- | --- |
-    | `defined` | You supply the subject, for example a sender text or a phone number. | The `subject` field is required. |
+    | `defined` | You supply the subject, for example a sender text or a phone number. | The `subject` field is required, except for plans. |
     | `assigned` | A number from the pool of free numbers is assigned immediately. | Leave out the `subject` field. You find the assigned number in the response. |
     | `order` | The operator assigns a number a few days later. | Leave out the `subject` field. The order is accepted right away with `pending: true`. |
   </Step>
@@ -114,7 +121,7 @@ A text sender ID, a dedicated virtual number and SIM hosting are paid services. 
     | --- | --- | --- |
     | `service_id` | yes | The flat service ID from the catalog, for example `sender_sms_420_alnum`. |
     | `period` | yes | The requested billing period, for example `month`. The actual period follows the service's minimum interval. |
-    | `subject` | for `defined` | The service subject: a sender text or a phone number. |
+    | `subject` | for `defined`, except plans | The service subject: a sender text or a phone number. |
     | `payload` | no | Additional data stored with the order. |
     | `dryrun` | no | `true` only validates the order and returns `total_fee` and `currency`. |
 
@@ -127,7 +134,7 @@ A text sender ID, a dedicated virtual number and SIM hosting are paid services. 
   </Step>
 
   <Step title="Place the order">
-    If the fee works for you, send the same request without `dryrun`. The total fee is deducted from your credit.
+    If the fee works for you, send the same request without `dryrun`. The total fee is deducted from your credit. A postpaid account is billed the fee by invoice.
 
     ```bash cURL
     curl -X POST https://rest-api.smsmngr.com/v1/credit/order \
@@ -168,6 +175,7 @@ A text sender ID, a dedicated virtual number and SIM hosting are paid services. 
     | `subject` | The service subject. For `assigned`, this is the assigned number. With `pending: true`, it's only a placeholder. |
     | `status` | The initial service status: `new` or `active`. |
     | `pending` | `true` until the operator has assigned the real number. |
+    | `plan` | Plans only: the `group` and `included` of the ordered plan. |
 
     <Warning>
       While `pending` is `true`, don't use the placeholder `subject` as a sender. It only identifies the order. You see the real number in `GET /credit/orders` once the operator assigns it.
@@ -217,7 +225,7 @@ A text sender ID, a dedicated virtual number and SIM hosting are paid services. 
     | Field | Description |
     | --- | --- |
     | `service_id` | The flat service ID from the catalog. |
-    | `subject` | The service subject. While `pending` is `true`, it's only a placeholder. |
+    | `subject` | The service subject. While `pending` is `true`, it's only a placeholder. For a plan, it's the channel name, for example `push`. |
     | `status` | The service status: `new`, `active`, `suspended` or `cancelled`. |
     | `created` | The order date (`YYYY-MM-DD`). |
     | `next_charge` | The date of the next recurring charge (`YYYY-MM-DD`). `null` until the service is activated. |
@@ -233,6 +241,73 @@ A text sender ID, a dedicated virtual number and SIM hosting are paid services. 
     - **Watching a pending order** — once `pending` turns `false`, `subject` holds the assigned number. Assignment takes a few days, so checking the list about once a day is enough.
   </Step>
 </Steps>
+
+---
+
+## Plans
+
+A plan is a paid service with a monthly fee that includes a given number of messages on one channel. In the catalog, you recognise it by its `plan` block.
+
+```json A plan in the catalog (excerpt)
+{
+  "success": true,
+  "services": {
+    "plan": {
+      "push": {
+        "0": {
+          "1000": {
+            "name": { "cs": "Push notifikace – tarif 1000", "en": "Push notifications – plan 1000" },
+            "subject": "defined",
+            "status": "active",
+            "plan": { "group": "push", "included": 1000 },
+            "prices": {
+              "czk": { "monthly": 100 },
+              "eur": { "monthly": 4 }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+The `plan` block contains the `group` field (the channel the plan applies to) and the `included` field (the number of messages included in the fee per billing period). The plan in the example has the `service_id` `plan_push_0_1000` and includes 1,000 push notifications for CZK 100 a month.
+
+You order a plan with `POST /credit/order`, like the other services. Don't send the `subject` field, even though the plan has `subject: defined` in the catalog.
+
+```bash Order a plan
+curl -X POST https://rest-api.smsmngr.com/v1/credit/order \
+  -H "x-api-key: YOUR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "service_id": "plan_push_0_1000",
+    "period": "month"
+  }'
+```
+
+```json Response (excerpt)
+{
+  "success": true,
+  "order": {
+    "subject": "push",
+    "status": "active",
+    "pending": false,
+    "plan": { "group": "push", "included": 1000 }
+  }
+}
+```
+
+These rules apply to plans:
+
+- **Active immediately.** A plan doesn't wait for activation. The included messages are available right after you order.
+- **Included messages.** The fee buys `included` messages on the given channel for every billing period. They aren't charged when sent.
+- **Extra messages.** Messages beyond that number are charged from your credit at the regular price list price.
+- **No carry-over.** Unused messages don't carry over to the next period.
+- **One plan per channel.** An account can have only one plan per channel. Another order returns `409`.
+- **Credit owner only.** Only the account that owns the credit can order a plan. A child key with shared credit gets `403`.
+
+In `GET /credit/orders`, a plan has the channel name as its `subject`, for example `push`. Send the same value in the `subject` field when you cancel the plan with `POST /credit/cancel`.
 
 ---
 
@@ -272,8 +347,10 @@ The call is idempotent, so cancelling again changes nothing. In that case the AP
 | --- | --- | --- | --- |
 | `/credit/order` | `400` | `Missing required service fields in request data` | Add `service_id`, `period` and, for `defined` services, `subject`. |
 | `/credit/order` | `402` | `Insufficient credit` | Your credit doesn't cover the total fee. [Top up your credit](/concepts/credit-topup) and repeat the order. |
+| `/credit/order` | `403` | `A plan can only be ordered by the account that owns the credit` | Order the plan with the key of the account that owns the credit, not with a child key that shares credit. |
 | `/credit/order` | `409` | `Service already ordered` | You already have this service with the same subject. Nothing was charged. |
 | `/credit/order` | `409` | `No available sender for this service` | No free sender or number is available for the service right now. Nothing was charged. |
+| `/credit/order` | `409` | `A plan for this channel is already active` | You already have a plan for this channel. Nothing was charged. |
 | `/credit/order` | `500` | `Invalid service id` | The `service_id` doesn't exist in the catalog. Check it against `GET /credit/services`. |
 | `/credit/cancel` | `400` | `Missing required service fields in request data` | Add both `service_id` and `subject`. |
 | `/credit/cancel` | `500` | `Service not found` | None of your services matches the given `service_id` and `subject`. Check both values in `GET /credit/orders`. |
