@@ -2,11 +2,11 @@ openapi: 3.1.0
 info:
   title: JSON API
   description: |
-    API for sending messages via SMS, Viber, WhatsApp, RCS and other communication channels.
+    API for sending messages via SMS, Viber, WhatsApp, RCS, Facebook Messenger, push notifications and other communication channels.
 
     ## JSON API v2
 
-    API key is required for all requests. You can find your API key in the [Developers section](https://app.smsmanager.com/app/developers/).
+    API key is required for all requests (except `/push/status`, which is called by your mobile app or service worker). You can find your API key in the [Developers section](https://app.smsmanager.com/app/developers/).
 
     Older API versions (http-api and xml-api) are deprecated and you should use this JSON API v2 instead.
   version: v2
@@ -33,19 +33,41 @@ components:
           type: array
           minItems: 1
           maxItems: 10
-          description: List of recipients.
+          description: 'List of recipients, one object per recipient. The object is shared by all steps of the flow and each channel takes its own identifier from it: `phone_number` the channels addressed by phone number, `push_fcm`, `push_apns` and `push_web` the `push` channel, `fbm_psid` the `fbm` channel (Facebook Messenger). Keep all identifiers of the recipient in it when the flow falls back to another channel. One push token per push service; to reach several devices with the same service, send one object per device. All values are strings.'
           items:
             type: object
             properties:
               phone_number:
                 type: string
-                description: Recipient's phone number. The international format (E.164, without leading `+` or `00`) is recommended but also another format is accepted (before accepting the request, we will convert it to the international format).
+                description: Recipient's phone number. The international format (E.164, without leading `+` or `00`) is recommended but also another format is accepted (before accepting the request, we will convert it to the international format). Required for all channels except `push` and `fbm`. For a `push` or `fbm` step it is optional, but keep it in `to` when the flow falls back to SMS or another channel addressed by phone number.
                 example: "420777123456"
-            required:
-              - phone_number
+              push_fcm:
+                type: string
+                description: Firebase Cloud Messaging registration token for the `push` channel — an Android app, an iOS app using Firebase or a PWA using the Firebase JS SDK (`getToken()`).
+                example: "fMEP0vJqS0yGq7bH4mZxQ1:APA91bE7cRk2..."
+              push_apns:
+                type: string
+                description: APNs device token of an iOS app for the `push` channel, as a hex string (the `deviceToken` from `application(_:didRegisterForRemoteNotificationsWithDeviceToken:)` converted to hex).
+                example: "740f4707bebcf74f9b7c25d48e3358945f6aa01da5ddb387462c7eaf61bb78ad"
+              push_web:
+                type: string
+                description: |
+                  Native Web Push subscription of a PWA (without Firebase) for the `push` channel: base64url encoded `JSON.stringify(PushSubscription.toJSON())`, i.e. `{endpoint, expirationTime, keys: {p256dh, auth}}`. Subscribe with your VAPID `public_key` from `GET /v1/push/credentials` (REST API):
+
+                  ```js
+                  const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: VAPID_PUBLIC_KEY });
+                  const push_web = btoa(JSON.stringify(sub.toJSON())).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+                  ```
+
+                  Only endpoints of the browser push services are accepted (`fcm.googleapis.com`, `updates.push.services.mozilla.com`, `*.push.apple.com`, `*.notify.windows.com`).
+                example: "eyJlbmRwb2ludCI6Imh0dHBzOi8vZmNtLmdvb2dsZWFwaXMuY29tL2ZjbS9zZW5kL2NYazJRM2RFWW05UWVWRTZRVkJCT1RGaVNEUm1UM1ZaIiwiZXhwaXJhdGlvblRpbWUiOm51bGwsImtleXMiOnsicDI1NmRoIjoiQk5kMTRLUEhHdzJCSFVwaDlxN2k3NGo5RGRJZURpVE1HaU1TSnpKc1JzVDVBN0ViOThhOUNkWUZ6X3JTUHBuSVI3SUxqalZYX1pRUlFTN3NIY01aX1V3IiwiYXV0aCI6ImgxMTh2TV82LXZXeXlzczZOZlVZWncifX0"
+              fbm_psid:
+                type: string
+                description: 'Page-scoped ID (PSID) of the user for the `fbm` channel (Facebook Messenger) — the `sender.id` of the user''s message in the webhook of your Facebook page. The PSID is different for every page: it is valid only for the page in the `sender` of the `fbm` flow step. Digits only.'
+                example: "6789012345678901"
         sender:
           type: string
-          description: Default sender for all flow steps. If a flow step defines its own `sender`, the flow step value has higher priority. Alphanumeric sender name (max. 11 characters, pre-registration may be required) or dedicated virtual number (without `+`). The value must be valid for the channel of the flow step it applies to (a name or number for `sms` and `viber`, a Phone Number ID for `whatsapp_text` and `whatsapp_template`, an agent for `rcs`); it is ignored for any step whose channel you don't have it registered for. You can also use a **sender alias**, a single name configured for your account that resolves to a different registered sender for each recipient country. If you don't set `sender` at any level, your account's default sender (`default_sender`, set via `POST /apikey/update` in the REST API) is used. `default_sender` is an account-wide default and is unrelated to the per-country `default_sender_<platform>_<mcc>` settings.
+          description: Default sender for all flow steps. If a flow step defines its own `sender`, the flow step value has higher priority. Alphanumeric sender name (max. 11 characters, pre-registration may be required) or dedicated virtual number (without `+`). The value must be valid for the channel of the flow step it applies to (a name or number for `sms` and `viber`, a Phone Number ID for `whatsapp_text` and `whatsapp_template`, an agent for `rcs`, a Facebook page ID for `fbm`); it is ignored for any step whose channel you don't have it registered for. You can also use a **sender alias**, a single name configured for your account that resolves to a different registered sender for each recipient country. If you don't set `sender` at any level, your account's default sender (`default_sender`, set via `POST /apikey/update` in the REST API) is used. `default_sender` is an account-wide default and is unrelated to the per-country `default_sender_<platform>_<mcc>` settings.
           examples:
             - Mojefirma
             - "420777123456"
@@ -96,7 +118,7 @@ components:
                   example: 1736589600
             _incoming:
               type: object
-              description: 'Handling of incoming events (replies, button clicks) for this message. At least one of `email_to`, `reply` and `callback` must be set. Incoming events are matched to the sent message only for a limited time after sending: about 2 days for SMS and about 1 month for Viber, WhatsApp and RCS; later replies are not matched and trigger no action. Opt-out replies (STOP/UNSUBSCRIBE/SUBSCRIBE) are forwarded by email (with an `[OPT-OUT]` prefix in the subject) and to `callback`, but never trigger an auto-reply (use `_optout.reply` to confirm an opt-out).'
+              description: 'Handling of incoming events (replies, button clicks) for this message. At least one of `email_to`, `reply` and `callback` must be set. Incoming events are matched to the sent message only for a limited time after sending: about 2 days for SMS and about 1 month for Viber, WhatsApp and RCS; later replies are not matched and trigger no action. Opt-out replies (STOP/UNSUBSCRIBE) and opt-in replies (SUBSCRIBE/START) are forwarded by email (with an `[OPT-OUT]` or `[OPT-IN]` prefix in the subject) and to `callback`, but never trigger an auto-reply (use `_optout.reply` to confirm an opt-out). An opt-in reply removes the sender from the opt-out list.'
               properties:
                 email_to:
                   description: Email address (or an array of up to 5 addresses) that every incoming reply is forwarded to.
@@ -119,7 +141,7 @@ components:
                   type: object
                   minProperties: 1
                   maxProperties: 10
-                  description: 'Auto-replies as a map of match value to an object of per-channel replies (max. 10 entries). The match value is compared case-insensitively with the incoming reply: for SMS with the message text (keyword), for WhatsApp with the `buttons[].id` of an interactive button or with the payload of a template quick-reply button from `params_buttons`, for RCS with the `postback` value of a button or with the visible button text. On a match, the text set for the incoming channel (`sms`, `whatsapp`, `rcs`, `viber`) is sent automatically over the same channel; a channel without a text sends nothing. The optional `callback` and `email_to` of the matched entry are notified about that specific match, in addition to the fields at the `_incoming` level. Auto-replies are billed as regular messages.'
+                  description: 'Auto-replies as a map of match value to an object of per-channel replies (max. 10 entries). The match value is compared case-insensitively with the incoming reply: for SMS with the message text (keyword), for WhatsApp with the `buttons[].id` of an interactive button or with the payload of a template quick-reply button from `params_buttons`, for RCS with the `postback` value of a button or with the visible button text, for Facebook Messenger with the message text or with the `payload` of a quick reply or postback button. On a match, the text set for the incoming channel (`sms`, `whatsapp`, `rcs`, `viber`, `fbm`) is sent automatically over the same channel; a channel without a text sends nothing. The optional `callback` and `email_to` of the matched entry are notified about that specific match, in addition to the fields at the `_incoming` level. Auto-replies are billed as regular messages.'
                   additionalProperties:
                     type: object
                     minProperties: 1
@@ -141,6 +163,10 @@ components:
                         type: string
                         maxLength: 1000
                         description: Reply text sent when the incoming message arrived via Viber.
+                      fbm:
+                        type: string
+                        maxLength: 1000
+                        description: Reply text sent when the incoming message arrived via Facebook Messenger.
                       callback:
                         type: string
                         format: uri
@@ -415,6 +441,7 @@ components:
                       - $ref: '#/components/schemas/RcsMedia'
                   buttons:
                     type: array
+                    maxItems: 11
                     description: Suggested replies and actions shown as a row of buttons below the message.
                     items:
                       $ref: '#/components/schemas/RcsButton'
@@ -428,6 +455,13 @@ components:
                     description: Carousel of 2 to 10 rich cards that the recipient can scroll through.
                     items:
                       $ref: '#/components/schemas/RcsCard'
+                  card_width:
+                    type: string
+                    enum:
+                      - SMALL
+                      - MEDIUM
+                    default: MEDIUM
+                    description: Width of the cards in a `carousel`. `SMALL` cards cannot use `TALL` media.
                   ttl:
                     type: number
                     minimum: 0.5
@@ -440,6 +474,215 @@ components:
                       - seen
                     default: delivered
                     description: Condition evaluated after the TTL expires. If the message already reached this state, the next flow step is not used.
+              push:
+                type: object
+                description: |
+                  Push notification to a mobile app (FCM for Android, APNs for iOS) or a PWA (FCM or native Web Push). It is sent from the app in `sender`, with the credentials you uploaded for it with `POST /v1/push/credentials` (REST API), to every push token of the recipient (`to`): `push_fcm`, `push_apns`, `push_web` — at least one of them is required. The step counts as sent when at least one device accepts the notification. Tokens the push service rejects as no longer valid are reported in `push.invalid_devices` of the webhook. See [Push notifications](#tag/push) for the setup, the payload your app receives and status reporting.
+
+                  Push notifications are priced per message (not per SMS part).
+                required:
+                  - sender
+                properties:
+                  sender:
+                    type: string
+                    description: 'The app the notification is sent from: a push sender of your key (`GET /v1/push/credentials`, REST API), e.g. `com.example.app`. Required — the root `sender` is not used for `push`. A sender without credentials rejects the step.'
+                    example: "com.example.app"
+                  title:
+                    type: string
+                    description: Notification title.
+                  body:
+                    type: string
+                    maxLength: 1000
+                    description: Notification text. Defaults to the message `body` from the root object.
+                  data:
+                    type: object
+                    description: 'Custom key/value data delivered to the app. FCM: sent in `data`, all values are converted to strings. APNs: the keys are added to the top level of the payload next to `aps`. Web Push: sent as `data` in the JSON payload. The key `message_id` is reserved for our message identifier.'
+                    example:
+                      order_id: "ORD-1001"
+                  ttl:
+                    type: number
+                    minimum: 0.5
+                    description: Time to live in minutes. Also sets the expiry of the notification at FCM, APNs and the Web Push service. When the next flow step is defined and the `ttl_condition` is not met within the TTL, the message continues with the next flow step.
+                  ttl_condition:
+                    type: string
+                    enum:
+                      - sent
+                      - delivered
+                      - seen
+                    default: sent
+                    description: Condition evaluated after the TTL expires. If the message already reached this state, the next flow step is not used. With the default `sent`, the next step is used only when the notification could not be handed over to FCM, APNs or the browser push service. `delivered` and `seen` are known only if your app reports them via `/push/status` (`read` counts as `seen`; `clicked` meets every condition).
+                  platform:
+                    type: string
+                    enum:
+                      - fcm
+                      - android
+                      - apns
+                      - ios
+                      - webpush
+                      - web
+                    description: Sends only to the token of one push service (`android` = `fcm`, `ios` = `apns`, `web` = `webpush`). The step fails if the recipient has no token for it.
+                  priority:
+                    type: string
+                    enum:
+                      - high
+                      - normal
+                    default: high
+                    description: Delivery priority — Android priority for FCM, `apns-priority` for APNs (`high` = 10, `normal` = 5) and `Urgency` for Web Push.
+                  image:
+                    type: string
+                    format: uri
+                    description: FCM and Web Push. URL of an image shown in the notification.
+                  data_only:
+                    type: boolean
+                    default: false
+                    description: FCM only. Sends a data-only message — no FCM `notification` block; `title`, `body` and `image` are put into `data` together with your custom data and `message_id`, and your app (or service worker) shows the notification itself. Use it on Android to report `delivered` while the app is in the background.
+                  android:
+                    type: object
+                    description: FCM only. Raw FCM v1 `android` object (`AndroidConfig`), passed through.
+                  apns:
+                    type: object
+                    description: FCM only. Raw FCM v1 `apns` object (`ApnsConfig`) for iOS devices addressed by an FCM token, passed through. Not used for `push_apns`.
+                  webpush:
+                    type: object
+                    description: FCM only. Raw FCM v1 `webpush` object (`WebpushConfig`) for PWAs using Firebase, passed through. Not used for native Web Push (`push_web`).
+                  alert:
+                    description: APNs only. Raw `aps.alert` (string or dictionary). When set, `title`, `subtitle` and `body` are not used.
+                    oneOf:
+                      - type: string
+                      - type: object
+                  subtitle:
+                    type: string
+                    description: APNs only. Notification subtitle.
+                  badge:
+                    type: integer
+                    minimum: 0
+                    description: APNs only. Number shown on the app icon (`0` removes the badge).
+                  sound:
+                    description: APNs only. Name of the sound file; `default` plays the system sound, `false` sends the notification without sound.
+                    default: default
+                    oneOf:
+                      - type: string
+                      - type: boolean
+                  content_available:
+                    type: boolean
+                    default: false
+                    description: APNs only. Sets `aps.content-available` to wake the app in the background. Without `title` and `body` the notification is sent as a background push.
+                  category:
+                    type: string
+                    description: APNs only. Notification category (actionable notifications).
+                  thread_id:
+                    type: string
+                    description: APNs only. Thread identifier used to group notifications.
+                  mutable_content:
+                    type: boolean
+                    default: true
+                    description: APNs only. Sets `aps.mutable-content` on alert notifications, so that your Notification Service Extension runs — it is needed to report `delivered` from iOS. Set `false` to turn it off.
+                  icon:
+                    type: string
+                    format: uri
+                    description: Web Push only. URL of the notification icon.
+                  url:
+                    type: string
+                    format: uri
+                    description: Web Push only. URL your service worker opens when the notification is clicked.
+                  tag:
+                    type: string
+                    description: Web Push only. Notification tag (not the message `tag` of the root object) — a newer notification with the same tag replaces the older one. If it has at most 32 characters `A-Z`, `a-z`, `0-9`, `-`, `_`, it is also sent as the Web Push `Topic`, so a not yet delivered older notification is replaced at the push service.
+              fbm:
+                type: object
+                description: |
+                  Message to a user of Facebook Messenger, sent from your Facebook page. The recipient (`to`) is addressed by `fbm_psid` — the page-scoped ID of the user, which you got when the user wrote to your page first. The page is the `sender` of the step. Register the page first with `POST /v1/messenger/credentials` (REST API) — like a WhatsApp phone number, it is added to your senders for `fbm` together with its access token. See [Facebook Messenger](#tag/fbm).
+
+                  Messenger messages are priced per message (not per SMS part). A step with media and text is sent as two Messenger messages (the media first) and priced as one.
+                required:
+                  - sender
+                properties:
+                  sender:
+                    type: string
+                    description: 'ID of the Facebook page the message is sent from (the `recipient.id` of the user''s message in the webhook). Digits only. Without it in the step, the `sender` of the root object is used. The page must be registered as your `fbm` sender with `POST /v1/messenger/credentials`; a message from a page that is not registered is rejected.'
+                    example: "104123456789012"
+                  body:
+                    type: string
+                    maxLength: 1000
+                    description: 'Message text. Defaults to the message `body` from the root object. A body that is only a URL of an image, video or audio file is sent as that media.'
+                  image:
+                    description: 'URL of an image (or `{url, caption}`), sent as an attachment. Without `body`, the `caption` is sent as the text.'
+                    oneOf:
+                      - type: string
+                        format: uri
+                      - type: object
+                  video:
+                    description: 'URL of a video (or `{url, caption}`), sent as an attachment.'
+                    oneOf:
+                      - type: string
+                        format: uri
+                      - type: object
+                  audio:
+                    description: 'URL of an audio file (or `{url, caption}`), sent as an attachment.'
+                    oneOf:
+                      - type: string
+                        format: uri
+                      - type: object
+                  document:
+                    description: 'URL of a file (or `{url, caption}`), sent as a file attachment.'
+                    oneOf:
+                      - type: string
+                        format: uri
+                      - type: object
+                  quick_replies:
+                    type: array
+                    minItems: 1
+                    maxItems: 13
+                    description: 'Quick reply buttons shown under the (last) message: a title (used as the payload too) or `{title, payload}`. The user''s choice comes to your page webhook.'
+                    items:
+                      oneOf:
+                        - type: string
+                          maxLength: 20
+                        - type: object
+                          required:
+                            - title
+                          properties:
+                            title:
+                              type: string
+                              maxLength: 20
+                            payload:
+                              type: string
+                              maxLength: 1000
+                  messaging_type:
+                    type: string
+                    enum:
+                      - RESPONSE
+                      - UPDATE
+                    default: RESPONSE
+                    description: 'Messenger `messaging_type` — `RESPONSE` (an answer to the user''s message) or `UPDATE` (a proactive message). Both are allowed only within 24 hours after the user''s last message to the page. Outside of that window use `tag`.'
+                  tag:
+                    type: string
+                    enum:
+                      - ACCOUNT_UPDATE
+                      - CONFIRMED_EVENT_UPDATE
+                      - POST_PURCHASE_UPDATE
+                      - HUMAN_AGENT
+                    description: 'Message tag (sets `messaging_type` `MESSAGE_TAG`) for a message sent more than 24 hours after the user''s last message. Only for the purpose of the tag as defined by Meta, e.g. `POST_PURCHASE_UPDATE` for an order update; promotional content is not allowed.'
+                  notification_type:
+                    type: string
+                    enum:
+                      - REGULAR
+                      - SILENT_PUSH
+                      - NO_PUSH
+                    default: REGULAR
+                    description: 'Push notification on the user''s device: `REGULAR` (sound and vibration), `SILENT_PUSH` (notification only) or `NO_PUSH` (no notification).'
+                  ttl:
+                    type: number
+                    minimum: 0.5
+                    description: 'Time to live in minutes. When the next flow step is defined and the `ttl_condition` is not met within the TTL, the message continues with the next flow step.'
+                  ttl_condition:
+                    type: string
+                    enum:
+                      - sent
+                      - delivered
+                      - seen
+                    default: sent
+                    description: 'Condition evaluated after the TTL expires. If the message already reached this state, the next flow step is not used. Messenger reports only `sent` (the message was accepted by Meta), so with `sent` the next step is used only when the message could not be sent, e.g. outside of the 24 hour window.'
         payload:
           type: object
           description: |
@@ -491,14 +734,57 @@ components:
           type: boolean
           description: Forces the RCS platform to download the file again, even if it has a cached copy.
 
+    IncomingMetaMessage:
+      type: object
+      description: 'Details of an incoming message from Facebook Messenger (`fbm`) or Instagram (`instagram`). Sent as the `fbm` or `instagram` object; an empty object for a plain text message.'
+      properties:
+        reply:
+          type: string
+          enum:
+            - quick_reply
+            - postback
+            - reaction
+          description: 'Kind of interaction: `quick_reply` (quick reply tapped), `postback` (button tapped), `reaction` (reaction to a message).'
+        button:
+          type: object
+          description: 'The tapped button: `payload` and `text` (quick reply) or `title` (postback).'
+          properties:
+            payload:
+              type: string
+            text:
+              type: string
+            title:
+              type: string
+        reaction:
+          type: object
+          description: 'The reaction: `message_id` of the message the user reacted to and the `emoji`.'
+          properties:
+            message_id:
+              type: string
+            emoji:
+              type: string
+        context_message_id:
+          type: string
+          description: 'ID of the message the user replies to.'
+        reply_to_story:
+          type: object
+          description: 'The Instagram story the user replies to (`id`, `url`).'
+          properties:
+            id:
+              type: string
+            url:
+              type: string
+        attachments:
+          type: array
+          description: 'All attachments of the message when it has more than one (the first one is also in `media`).'
+          items:
+            type: object
+        unsupported_type:
+          type: string
+          description: 'Attachment type we do not support (e.g. `share`, `story_mention`, `ig_reel`, `fallback`).'
     IncomingMedia:
       type: object
-      description: >-
-        Media attached to an incoming message (WhatsApp/RCS image, video, audio, document,
-        sticker, shared location or contact cards). Sent only when the incoming
-        message contains media. For binary types, the file is stored at a persistent public URL
-        in the `url` field; if the file could not be stored, `url` is missing and the
-        `error` field is set instead. The other metadata is delivered either way.
+      description: Media attached to an incoming message (WhatsApp/RCS/Messenger/Instagram image, video, audio, document, sticker, shared location or contact cards). Sent only when the incoming message contains media. For binary types, the file is stored at a persistent public URL in the `url` field; if the file could not be stored, `url` is missing and the `error` field is set instead. The other metadata is delivered either way.
       properties:
         type:
           type: string
@@ -573,37 +859,75 @@ components:
           enum:
             - reply
             - url
-          description: '`reply` sends the `postback` value back as an incoming message; `url` opens the target URL.'
+            - dial
+            - location
+            - share_location
+            - calendar
+          description: 'Button action. `reply` returns the `postback` value as an incoming event (use it as a key in `params._incoming.reply` to auto-reply or trigger an automation); `url` opens a web page; `dial` starts a call to `phone_number`; `location` shows a place on a map (`latitude` + `longitude`, or `query`); `share_location` asks the recipient to share their location; `calendar` adds an event to the calendar. A tap on any button arrives in the incoming webhook as `rcs.button` with `postback`, `text` and `type` (`REPLY` for `reply`, `ACTION` for the others).'
         text:
           type: string
-          description: Button text.
+          maxLength: 25
+          description: Button text (max 25 characters).
         postback:
           type: string
-          description: Value returned in the incoming webhook when the recipient taps the button.
+          maxLength: 2048
+          description: Value returned in the incoming webhook (`rcs.button.postback`) when the recipient taps the button. Max 2048 characters. When omitted, the button `text` is used. Use it as the key in `params._incoming.reply` to react to the tap.
         url:
           type: string
           format: uri
           description: Target URL (required for `url` buttons).
         description:
           type: string
-          description: Description of the URL action, for accessibility.
+          description: 'For `url`: description of the action, for accessibility. For `calendar`: event description.'
         webview:
           type: string
           enum:
             - FULL
             - HALF
             - TALL
-          description: Opens the URL in an in-app webview of the given size instead of the browser.
+          description: 'For `url`: opens the URL in an in-app webview of the given size instead of the browser.'
+        phone_number:
+          type: string
+          description: Phone number to call, in international format (required for `dial` buttons).
+        latitude:
+          type: number
+          minimum: -90
+          maximum: 90
+          description: Latitude of the place (`location` buttons, together with `longitude`).
+        longitude:
+          type: number
+          minimum: -180
+          maximum: 180
+          description: Longitude of the place (`location` buttons, together with `latitude`).
+        query:
+          type: string
+          description: Search query for the map, used instead of coordinates (`location` buttons).
+        label:
+          type: string
+          description: Name of the place shown on the map (`location` buttons).
+        start_time:
+          type: string
+          format: date-time
+          description: Event start, ISO 8601 date-time with a time zone (required for `calendar` buttons).
+        end_time:
+          type: string
+          format: date-time
+          description: Event end, ISO 8601 date-time with a time zone, after `start_time` (required for `calendar` buttons).
+        title:
+          type: string
+          description: Event title (required for `calendar` buttons).
 
     RcsCard:
       type: object
       properties:
         title:
           type: string
-          description: Card title.
+          maxLength: 200
+          description: Card title (max 200 characters).
         description:
           type: string
-          description: Card text below the title.
+          maxLength: 2000
+          description: Card text below the title (max 2000 characters).
         file:
           type: string
           format: uri
@@ -620,9 +944,24 @@ components:
             - TALL
           default: MEDIUM
           description: Height of the card media.
+        orientation:
+          type: string
+          enum:
+            - VERTICAL
+            - HORIZONTAL
+          default: VERTICAL
+          description: Card layout, only for a standalone `card`. `HORIZONTAL` places the media beside the text.
+        image_alignment:
+          type: string
+          enum:
+            - LEFT
+            - RIGHT
+          default: LEFT
+          description: Side of the media in a `HORIZONTAL` card.
         buttons:
           type: array
-          description: Buttons shown on the card.
+          maxItems: 4
+          description: Buttons shown on the card (max 4).
           items:
             $ref: '#/components/schemas/RcsButton'
 
@@ -715,7 +1054,7 @@ paths:
         - sending
       summary: Send a message
       description: |
-        Use this endpoint to send a message to one or more recipients (up to 10 recipients). If you want to use channels other than SMS (Viber, WhatsApp, RCS, etc.), you need to use the `flow` property.
+        Use this endpoint to send a message to one or more recipients (up to 10 recipients). If you want to use channels other than SMS (Viber, WhatsApp, RCS, push notifications, etc.), you need to use the `flow` property.
       requestBody:
         required: true
         content:
@@ -844,6 +1183,53 @@ paths:
                         sender: "mybrand_agent"
                         body: "Your boarding pass"
                         image: "https://example.com/boarding-pass.png"
+              RCS carousel with buttons and automations:
+                description: A carousel of two cards with buttons. `MORE_INFO` sends an automatic reply, `BOOK` triggers an automation through its webhook; any other tap only goes to the message `callback`. The bottom chip lets the recipient share their location.
+                value:
+                  to:
+                    - phone_number: "420777123456"
+                  flow:
+                    - rcs:
+                        sender: "mybrand_agent"
+                        card_width: "MEDIUM"
+                        carousel:
+                          - title: "City"
+                            description: "Electric, 600 km range"
+                            file: "https://example.com/city.jpg"
+                            height: "MEDIUM"
+                            buttons:
+                              - type: "reply"
+                                text: "More info"
+                                postback: "MORE_INFO"
+                              - type: "reply"
+                                text: "Book a test drive"
+                                postback: "BOOK"
+                          - title: "Family"
+                            description: "7 seats, all-wheel drive"
+                            file: "https://example.com/family.jpg"
+                            buttons:
+                              - type: "dial"
+                                text: "Call us"
+                                phone_number: "+420777000111"
+                              - type: "location"
+                                text: "Showroom"
+                                latitude: 50.0755
+                                longitude: 14.4378
+                              - type: "calendar"
+                                text: "Save the date"
+                                title: "Open day"
+                                start_time: "2026-12-05T10:00:00+01:00"
+                                end_time: "2026-12-05T16:00:00+01:00"
+                        buttons:
+                          - type: "share_location"
+                            text: "Share location"
+                  params:
+                    _incoming:
+                      reply:
+                        MORE_INFO:
+                          rcs: "Thanks! Our specialist will contact you today."
+                        BOOK:
+                          callback: "https://example.com/hooks/test-drive"
               WhatsApp image with caption:
                 description: An image sent as a WhatsApp session message. The body is used as the image caption.
                 value:
@@ -854,6 +1240,90 @@ paths:
                         sender: "514578330250514"
                         body: "Your QR code"
                         image: "https://example.com/qr.png"
+              Push notification with SMS fallback:
+                description: The push notification goes first, to every push token of the recipient. If it cannot be handed over to FCM or the browser push service at all, the SMS is sent immediately. If the app does not report `delivered` via `/push/status` within 5 minutes, the SMS is sent. With the default `ttl_condition` `sent`, the SMS would be sent only when the push notification could not be handed over.
+                value:
+                  to:
+                    - phone_number: "420777123456"
+                      push_fcm: "fMEP0vJqS0yGq7bH4mZxQ1:APA91bE7cRk2..."
+                      push_web: "eyJlbmRwb2ludCI6Imh0dHBzOi8vZmNtLmdvb2dsZWFwaXMuY29tL2ZjbS9zZW5kL2NYazJRM2RFWW05UWVWRTZRVkJCT1RGaVNEUm1UM1ZaIiwiZXhwaXJhdGlvblRpbWUiOm51bGwsImtleXMiOnsicDI1NmRoIjoiQk5kMTRLUEhHdzJCSFVwaDlxN2k3NGo5RGRJZURpVE1HaU1TSnpKc1JzVDVBN0ViOThhOUNkWUZ6X3JTUHBuSVI3SUxqalZYX1pRUlFTN3NIY01aX1V3IiwiYXV0aCI6ImgxMTh2TV82LXZXeXlzczZOZlVZWncifX0"
+                  body: "Your order has shipped"
+                  flow:
+                    - push:
+                        sender: "com.example.app"
+                        title: "Order update"
+                        ttl: 5
+                        ttl_condition: "delivered"
+                    - sms:
+                        body: "Your order has shipped"
+                        sender: "Mojefirma"
+              Push notification with custom data:
+                description: Sent to an iOS app via APNs. The app receives `order_id` at the top level of the payload next to `aps`, together with our `message_id`.
+                value:
+                  to:
+                    - push_apns: "740f4707bebcf74f9b7c25d48e3358945f6aa01da5ddb387462c7eaf61bb78ad"
+                  flow:
+                    - push:
+                        sender: "com.example.app"
+                        title: "Order update"
+                        body: "Your order has shipped"
+                        badge: 1
+                        data:
+                          order_id: "ORD-1001"
+              Android data-only push:
+                description: With `data_only` the FCM message has no `notification` block — `title`, `body`, `order_id` and `message_id` arrive in `data` and `FirebaseMessagingService.onMessageReceived` is called even when the app is in the background, so the app can show the notification and report `delivered`.
+                value:
+                  to:
+                    - push_fcm: "fMEP0vJqS0yGq7bH4mZxQ1:APA91bE7cRk2..."
+                  flow:
+                    - push:
+                        sender: "com.example.app"
+                        title: "Order update"
+                        body: "Your order has shipped"
+                        data_only: true
+                        data:
+                          order_id: "ORD-1001"
+              Web Push notification (PWA):
+                description: Native Web Push to a PWA. The service worker receives the JSON payload `{title, body, icon, url, tag, message_id}` and shows the notification itself.
+                value:
+                  to:
+                    - push_web: "eyJlbmRwb2ludCI6Imh0dHBzOi8vZmNtLmdvb2dsZWFwaXMuY29tL2ZjbS9zZW5kL2NYazJRM2RFWW05UWVWRTZRVkJCT1RGaVNEUm1UM1ZaIiwiZXhwaXJhdGlvblRpbWUiOm51bGwsImtleXMiOnsicDI1NmRoIjoiQk5kMTRLUEhHdzJCSFVwaDlxN2k3NGo5RGRJZURpVE1HaU1TSnpKc1JzVDVBN0ViOThhOUNkWUZ6X3JTUHBuSVI3SUxqalZYX1pRUlFTN3NIY01aX1V3IiwiYXV0aCI6ImgxMTh2TV82LXZXeXlzczZOZlVZWncifX0"
+                  flow:
+                    - push:
+                        sender: "com.example.app"
+                        title: "New message"
+                        body: "You have a new message from support"
+                        icon: "https://example.com/icon-192.png"
+                        url: "https://example.com/inbox"
+                        tag: "inbox"
+              Facebook Messenger message:
+                description: 'Answer to a user who wrote to your Facebook page. `fbm_psid` comes from the webhook of the page, `sender` is the ID of the page.'
+                value:
+                  to:
+                    - fbm_psid: "6789012345678901"
+                  flow:
+                    - fbm:
+                        sender: "104123456789012"
+                        body: "Your order ORD-1001 has been shipped."
+              Facebook Messenger with SMS fallback:
+                description: 'Order update with a message tag (outside of the 24 hour window), an image and quick replies. If the message cannot be sent to Messenger, the SMS is sent.'
+                value:
+                  to:
+                    - fbm_psid: "6789012345678901"
+                      phone_number: "420777123456"
+                  flow:
+                    - fbm:
+                        sender: "104123456789012"
+                        body: "Your order ORD-1001 has been shipped."
+                        tag: POST_PURCHASE_UPDATE
+                        image: "https://example.com/parcel.jpg"
+                        quick_replies:
+                          - "Track parcel"
+                          - title: "Contact support"
+                            payload: "SUPPORT"
+                        ttl: 5
+                    - sms:
+                        body: "Your order ORD-1001 has been shipped."
       responses:
         '200':
           description: Messages sent successfully
@@ -1301,6 +1771,156 @@ paths:
                     description: Only Content-Type:application/x-www-form-urlencoded is supported
                     example: 'Unsupported Media Type '
 
+  /push/status:
+    post:
+      x-mint:
+        metadata:
+          sidebarTitle: "Report push status"
+      security: [] # No API key: called by the mobile app or service worker, which must never contain your API key.
+      tags:
+        - push
+      summary: Report push notification status
+      description: |
+        Reports the status of a push notification from your mobile app or service worker: `delivered` (the notification arrived on the device), `read` (the user has seen the content in the app) or `clicked` (the user tapped the notification).
+
+        **No API key.** This endpoint is called without authentication on purpose — your API key is a secret and must never be embedded in a mobile app, PWA or service worker. The notification is identified only by the `message_id` from its payload (FCM: `data.message_id`; APNs: top-level key `message_id` next to `aps`; Web Push: `message_id` in the JSON payload).
+
+        The report is accepted for asynchronous processing — a valid body is always answered with `202`. Unknown `message_id`s, messages that were not sent as push notifications and status regressions (e.g. `delivered` after `clicked`) are silently ignored. A valid report updates the message status (`delivered` → `delivered`, `read` → `seen`, `clicked` → `clicked`) and sends your webhook with the same `result` (see [Webhooks](#tag/Webhooks)). It also decides the `ttl_condition` of the next flow step, e.g. a reported `delivered` stops the SMS fallback.
+
+        CORS is enabled (`Access-Control-Allow-Origin: *`), so a service worker or web page can call it directly with `Content-Type: application/json`.
+
+        ### Where to report from
+
+        - **iOS** — `delivered` from a Notification Service Extension (`didReceive(_:withContentHandler:)`; it runs thanks to `mutable_content`, on by default), `clicked` from `userNotificationCenter(_:didReceive:withCompletionHandler:)` when the user taps the notification, `read` when the app shows the content in the foreground.
+        - **Android** — `delivered` from `FirebaseMessagingService.onMessageReceived`, `clicked` from the activity opened by tapping the notification, `read` when the app shows the content. Notification messages of an app in the background go straight to the system tray and `onMessageReceived` is not called — for delivery reports in the background set `data_only: true` in the `push` step and show the notification from `onMessageReceived` yourself.
+        - **PWA** — `delivered` from the service worker `push` event (show the notification with `showNotification()` and send the report inside `event.waitUntil(...)`), `clicked` from the `notificationclick` event (and open `url`). With native Web Push the payload is always data for the service worker, which must call `showNotification()` itself. With Firebase (FCM token), `message_id` is in `data.message_id`.
+
+        ### Service worker example (native Web Push)
+
+        ```js
+        const STATUS_URL = 'https://api.smsmngr.com/v2/push/status';
+
+        function report(message_id, status) {
+          return fetch(STATUS_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ message_id, status })
+          }).catch(() => {});
+        }
+
+        self.addEventListener('push', (event) => {
+          const msg = event.data.json(); // {title, body, icon, image, url, tag, data, message_id}
+          event.waitUntil(Promise.all([
+            self.registration.showNotification(msg.title, {
+              body: msg.body,
+              icon: msg.icon,
+              image: msg.image,
+              tag: msg.tag,
+              data: { url: msg.url, message_id: msg.message_id }
+            }),
+            report(msg.message_id, 'delivered')
+          ]));
+        });
+
+        self.addEventListener('notificationclick', (event) => {
+          event.notification.close();
+          const { url, message_id } = event.notification.data || {};
+          event.waitUntil(Promise.all([
+            report(message_id, 'clicked'),
+            url ? clients.openWindow(url) : Promise.resolve()
+          ]));
+        });
+        ```
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - message_id
+                - status
+              properties:
+                message_id:
+                  type: string
+                  pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(-[0-9]{1,4})?$'
+                  description: The `message_id` from the notification payload — a UUID, for messages sent via `/messages` with the `-<recipient_index>` suffix.
+                  example: "0d9c4f1e-7a7b-4c43-9a55-2f0e8a4d1b6c"
+                status:
+                  type: string
+                  enum:
+                    - delivered
+                    - read
+                    - clicked
+                  description: '`delivered` — the notification arrived on the device; `read` — the user has seen the content (reported as `seen`); `clicked` — the user tapped the notification.'
+                timestamp:
+                  type: integer
+                  minimum: 0
+                  description: Unix timestamp (seconds) of when it happened. Optional — the time of the report is used when it is missing, more than 7 days old or in the future.
+                  example: 1767225600
+            examples:
+              Delivered:
+                value:
+                  message_id: "0d9c4f1e-7a7b-4c43-9a55-2f0e8a4d1b6c"
+                  status: "delivered"
+              Clicked with timestamp:
+                value:
+                  message_id: "0d9c4f1e-7a7b-4c43-9a55-2f0e8a4d1b6c"
+                  status: "clicked"
+                  timestamp: 1767225600
+              Read (message sent via /messages):
+                value:
+                  message_id: "0d9c4f1e-7a7b-4c43-9a55-2f0e8a4d1b6c-1"
+                  status: "read"
+      responses:
+        '202':
+          description: Report accepted for asynchronous processing
+          headers:
+            Access-Control-Allow-Origin:
+              description: Always `*`.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accepted:
+                    type: boolean
+              example:
+                accepted: true
+        '400':
+          description: Invalid request body
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  rejected:
+                    type: boolean
+                  message:
+                    type: string
+                    description: Error message.
+              example:
+                rejected: true
+                message: Invalid request body
+        '503':
+          description: Temporarily unavailable, retry later
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  rejected:
+                    type: boolean
+                  message:
+                    type: string
+                    description: Error message.
+              example:
+                rejected: true
+                message: Service temporarily unavailable
+
 x-webhooks:
   sentMessage:
     post:
@@ -1309,6 +1929,8 @@ x-webhooks:
       summary: Sent message webhook
       description: |
         This webhook sends you information about sent messages. You can use this webhook to save information about sent messages, such as message_id, gateway, timestamp, payload, etc.
+
+        The request carries the `X-Request-Id` header — a delivery identifier derived from the events in the request, so the same batch delivered again has the same ID. When the API key has a webhook signing secret (`callback_secret` in REST API `/apikey/me`), the request also carries the `X-Request-Signature` header: the HMAC-SHA256 of the raw request body keyed with `callback_secret`, written as 64 lowercase hexadecimal characters. Verify the signature over the body exactly as received.
       requestBody:
         required: true
         content:
@@ -1326,7 +1948,7 @@ x-webhooks:
                     description: Unique message identifier. (if you use `/messages` endpoint, then you will receive `message_id` with `-<recipient_index>` appended to the `message_id`).
                     example: "e27ff0ac-87b5-4e1d-b644-5fc6029e2a11"
                   gateway:
-                    description: Used `flow` for the message.
+                    description: Used `flow` for the message (`push` for push notifications, `fbm` for Facebook Messenger).
                     type: string
                     enum:
                       - sms
@@ -1334,6 +1956,8 @@ x-webhooks:
                       - whatsapp_text
                       - whatsapp_template
                       - rcs
+                      - push
+                      - fbm
                     example: sms
                   timestamp:
                     type: integer
@@ -1352,7 +1976,7 @@ x-webhooks:
                         type: string
                         example: "420777123456"
                   result:
-                    description: Result of the message sending. First, you will receive `sent` status, then another statuses will follow. If the message is rejected, that means that the message was not even sent (typical reason is insufficient credit or invalid phone number).
+                    description: Result of the message sending. First, you will receive `sent` status, then another statuses will follow. If the message is rejected, that means that the message was not even sent (typical reason is insufficient credit or invalid phone number). For push notifications, `delivered`, `seen` and `clicked` are sent when your app reports them via `/push/status`.
                     type: string
                     enum:
                       - delivered
@@ -1362,6 +1986,7 @@ x-webhooks:
                       - sending
                       - sent
                       - seen
+                      - clicked
                   result_info:
                     type: string
                     description: |
@@ -1369,13 +1994,15 @@ x-webhooks:
 
                       Additional detail about the result in format "[code] Description". SmsManager fills it in for rejected messages (`result: rejected`):
                       - `[302] Invalid number`
-                      - `[303] Rejected destination`
-                      - `[304] Blacklisted / opted-out`
+                      - `[303] Rejected destination` — sending to this destination is not allowed, or the API key's destination restriction blocks it
+                      - `[304] Blacklisted` — the recipient is blacklisted or opted out
                       - `[305] Invalid message`
-                      - `[306] Max messages per recipient reached`
+                      - `[306] Reached max messages per recipient in short period of time`
                       - `[307] Insufficient credit`
+                      - `[308] Blocked request origin` — the request came from a blocked IP address
+                      - `[309] Not approved` — the message was held for approval and was not approved
 
-                      It can also carry an error from the channel provider (mainly WhatsApp). Such values may contain only the code in square brackets or only the description.
+                      For `failed`, it carries the error description only for WhatsApp, Facebook Messenger and push notifications (the error reported for your own account) and for `TTL expired`. For other channels (SMS, Viber, RCS), `result_info` is omitted. A value from the channel provider may contain only the code in square brackets or only the description.
                     examples:
                       - "[307] Insufficient credit"
                       - "[131042] There was an error related to your payment method"
@@ -1468,6 +2095,36 @@ x-webhooks:
                       count:
                         description: Count of the parts (how many billed messages were sent).
                         type: integer
+                  push:
+                    type: object
+                    description: 'Push notification (`gateway: push`).'
+                    properties:
+                      sender:
+                        description: 'The push sender (app) the notification was sent from.'
+                        type: string
+                      price_czk:
+                        description: 'Price of the message in CZK.'
+                        type: number
+                      price_eur:
+                        description: 'Price of the message in EUR.'
+                        type: number
+                      count:
+                        description: 'Count of the billed messages (always `1`).'
+                        type: integer
+                      invalid_devices:
+                        description: 'Push tokens the push service rejected as no longer valid (app uninstalled, subscription expired). Remove them from your backend. Present only when there are any.'
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            platform:
+                              type: string
+                              enum:
+                                - fcm
+                                - apns
+                                - webpush
+                            token:
+                              type: string
             examples:
               Message delivered:
                 value:
@@ -1482,6 +2139,24 @@ x-webhooks:
                       phone_number: "420777123456"
                     result: delivered
                     result_info: "[0] Delivered"
+              Push notification with an invalid token:
+                value:
+                  - request_id: "bc36f3d1-d284-463a-921b-a3560c154649"
+                    message_id: "e27ff0ac-87b5-4e1d-b644-5fc6029e2a11"
+                    gateway: push
+                    timestamp: 1700000000
+                    type: outgoing
+                    to:
+                      phone_number: "420777123456"
+                    result: sent
+                    push:
+                      sender: "com.example.app"
+                      price_czk: 0.1
+                      price_eur: 0.004
+                      count: 1
+                      invalid_devices:
+                        - platform: "apns"
+                          token: "740f4707bebcf74f9b7c25d48e3358945f6aa01da5ddb387462c7eaf61bb78ad"
               Message rejected insufficient credit:
                 value:
                   - request_id: "bc36f3d1-d284-463a-921b-a3560c154649"
@@ -1493,11 +2168,23 @@ x-webhooks:
                       phone_number: "420777123456"
                     result: rejected
                     result_info: "[307] Insufficient credit"
+              Push notification clicked:
+                value:
+                  - request_id: "bc36f3d1-d284-463a-921b-a3560c154649"
+                    message_id: "0d9c4f1e-7a7b-4c43-9a55-2f0e8a4d1b6c"
+                    gateway: push
+                    timestamp: 1767225600
+                    type: outgoing
+                    to:
+                      phone_number: "420777123456"
+                    result: clicked
   incomingReplyMessage:
     post:
       tags:
         - Webhooks
       summary: Incoming reply message webhook
+      description: |
+        The request carries the `X-Request-Id` header — a delivery identifier derived from the events in the request, so the same batch delivered again has the same ID. When the API key has a webhook signing secret (`callback_secret` in REST API `/apikey/me`), the request also carries the `X-Request-Signature` header: the HMAC-SHA256 of the raw request body keyed with `callback_secret`, written as 64 lowercase hexadecimal characters. Verify the signature over the body exactly as received.
       requestBody:
         required: true
         content:
@@ -1527,6 +2214,8 @@ x-webhooks:
                       - viber
                       - whatsapp
                       - rcs
+                      - fbm
+                      - instagram
                   timestamp:
                     description: Timestamp of the message in Unix timestamp format. This is the timestamp of the message has been sent by the sender (if that infomration is not available, then you will receive timestamp of the message has been received by our system).
                     type: integer
@@ -1549,6 +2238,12 @@ x-webhooks:
                     example: "Thank you!"
                   media:
                     $ref: '#/components/schemas/IncomingMedia'
+                  fbm:
+                    description: 'Details of a Facebook Messenger message (only for `gateway: fbm`).'
+                    $ref: '#/components/schemas/IncomingMetaMessage'
+                  instagram:
+                    description: 'Details of an Instagram message (only for `gateway: instagram`).'
+                    $ref: '#/components/schemas/IncomingMetaMessage'
             examples:
               Incoming reply message:
                 value:
@@ -1586,6 +2281,8 @@ x-webhooks:
       tags:
         - Webhooks
       summary: Incoming message webhook
+      description: |
+        The request carries the `X-Request-Id` header — a delivery identifier derived from the events in the request, so the same batch delivered again has the same ID. When the API key has a webhook signing secret (`callback_secret` in REST API `/apikey/me`), the request also carries the `X-Request-Signature` header: the HMAC-SHA256 of the raw request body keyed with `callback_secret`, written as 64 lowercase hexadecimal characters. Verify the signature over the body exactly as received.
       requestBody:
         required: true
         content:
@@ -1603,6 +2300,8 @@ x-webhooks:
                       - viber
                       - whatsapp
                       - rcs
+                      - fbm
+                      - instagram
                   timestamp:
                     description: Timestamp of the message in Unix timestamp format. This is the timestamp of the message has been sent by the sender (if that information is not available, then you will receive timestamp of the message has been received by our system).
                     type: integer
@@ -1623,6 +2322,12 @@ x-webhooks:
                     type: string
                   media:
                     $ref: '#/components/schemas/IncomingMedia'
+                  fbm:
+                    description: 'Details of a Facebook Messenger message (only for `gateway: fbm`).'
+                    $ref: '#/components/schemas/IncomingMetaMessage'
+                  instagram:
+                    description: 'Details of an Instagram message (only for `gateway: instagram`).'
+                    $ref: '#/components/schemas/IncomingMetaMessage'
             examples:
               Incoming message:
                 value:
@@ -1632,6 +2337,28 @@ x-webhooks:
                     sender: "420777123456"
                     recipient: "420777654321"
                     body: "Hello, I have a question."
+              Incoming Facebook Messenger message:
+                value:
+                  - gateway: fbm
+                    timestamp: 1700000000
+                    type: incoming
+                    sender: "6789012345678901"
+                    recipient: "104123456789012"
+                    body: "Hello, do you have size M in stock?"
+                    fbm: {}
+              Incoming Instagram quick reply:
+                value:
+                  - gateway: instagram
+                    timestamp: 1700000000
+                    type: incoming
+                    sender: "5550001112223334"
+                    recipient: "17841400000000001"
+                    body: "M"
+                    instagram:
+                      reply: quick_reply
+                      button:
+                        payload: "SIZE_M"
+                        text: "M"
               Incoming message with media:
                 value:
                   - gateway: whatsapp
@@ -1657,3 +2384,69 @@ tags:
       - `/message/priority` for sending a priority message (processed by the priority queue)
       - `/messages` for sending multiple messages (up to 10 messages at once)
       - `/simple/message` for sending a simple message (GET and POST)
+  - name: push
+    x-displayName: Push notifications
+    description: |
+      Send push notifications to your mobile app (Android, iOS) or PWA with the `push` flow channel, optionally with a fallback to SMS.
+
+      ### 1. Upload credentials
+
+      Upload the credentials of your app once with `POST /v1/push/credentials` of the [REST API](https://rest-api.smsmngr.com/v1):
+      - **FCM** (Android, PWA using Firebase) — the Google service account JSON from Firebase console (Project settings → Service accounts → Generate new private key),
+      - **APNs** (iOS) — the token-based auth key (`.p8`) from Apple Developer → Keys, with its Key ID, your Team ID and the app bundle ID,
+      - **Web Push** (PWA without Firebase) — a VAPID key pair, which we can generate for you. Your PWA passes the VAPID `public_key` to `PushManager.subscribe()` as `applicationServerKey`.
+
+      Credentials belong to a **sender** — one app, e.g. its bundle ID `com.example.app`. One sender holds the FCM, APNs and Web Push credentials of the same app (its Android, iOS and web version); register one sender per app if you have several. Sub-keys that share the senders of the main key can send with its push senders too.
+
+      ### 2. Collect tokens
+
+      Your app registers for push notifications and stores its tokens together with the user's phone number in your backend — as strings in the format of the recipient (`to`) of `/message`: `push_fcm`, `push_apns` (hex) and `push_web` (base64url of `PushSubscription.toJSON()`). Never put your API key into the app.
+
+      ### 3. Send
+
+      Send the message from your server with a `push` flow step and the tokens in `to`. Name the app in the `sender` of the step. The notification goes to every push token of the recipient; `platform` limits it to one push service. Add an `sms` step and set `ttl` and `ttl_condition` of the `push` step to fall back to SMS (see the example *Push notification with SMS fallback* of `/message`). Push notifications are priced per message.
+
+      ### 4. Notification payload
+
+      Every notification carries our `message_id`, so that the app can report its status:
+      - **FCM** — in `data.message_id` (all `data` values are strings; with `data_only` also `title`, `body` and `image` are in `data`),
+      - **APNs** — in the top-level key `message_id` next to `aps` (the keys of `data` are added at the top level as well),
+      - **Web Push** — in the JSON payload `{title, body, icon, image, url, tag, data, message_id}`. The payload is always data for the service worker, which must show the notification itself with `showNotification()`.
+
+      ### 5. Report status
+
+      The app or service worker reports `delivered`, `read` and `clicked` to `POST /push/status` — without an API key. The status is passed to your webhook and to the `ttl_condition` of the next flow step. Tokens the push service rejects as no longer valid (the app was uninstalled, the subscription expired) are reported in `push.invalid_devices` of the webhook — remove them from your backend.
+  - name: fbm
+    x-displayName: Facebook Messenger
+    description: |
+      Send messages to users of Facebook Messenger from your Facebook page with the `fbm` flow channel, optionally with a fallback to SMS.
+
+      ### 1. Register the page
+
+      Register your page once with `POST /v1/messenger/credentials` of the [REST API](https://rest-api.smsmngr.com/v1) — the same way a WhatsApp phone number is registered. The easiest way is to connect the page in the SmsManager app (Senders → New sender → Facebook Messenger) with Facebook Login; via the API send `page_id` with `user_access_token` from Facebook Login or with a long-lived page access token in `access_token`. We check that the token belongs to the page, add the page to your senders for `fbm` (with its token) and share it with your sub-keys that share senders. You can register several pages.
+
+      ### 2. Collect PSIDs
+
+      A page can message a user only after the user wrote to the page first. Messages of users to a registered page reach your incoming message webhook with `gateway: fbm`: the page-scoped ID of the user (PSID) is in `sender`, the ID of your page in `recipient`, quick replies, postback buttons and reactions in the `fbm` object and attachments in `media`. The messages are also in the inbox and the chat. Store the PSID in your backend as `fbm_psid` together with the page. A PSID belongs to one page — the same user has a different PSID on another page.
+
+      ### 3. Send
+
+      Send the message with an `fbm` flow step: the page ID in its `sender` and `fbm_psid` in `to`. Within 24 hours after the user's last message you can send anything (`messaging_type` `RESPONSE` or `UPDATE`). Later only a message with a `tag` is allowed, and only for the purpose of the tag. A message outside of the window without a tag fails with `[10/2018278]`; add an `sms` step to fall back to SMS (see the example *Facebook Messenger with SMS fallback* of `/message`).
+
+      ### 4. Status
+
+      The webhook reports `sent` once Meta accepts the message, or `failed` with the reason from Meta, and `delivered` once Messenger delivers it. Read receipts are not reported yet. A reply of the user to a delivered message is matched to it (`request_id`, `message_id` and `payload` of the original message) and `params._incoming` works with it too.
+  - name: instagram
+    x-displayName: Instagram
+    description: |
+      Receive the direct messages of your Instagram professional account in your incoming message webhook, inbox and chat — like WhatsApp messages.
+
+      ### 1. Register the account
+
+      The Instagram account must be connected to a Facebook page. Register it once with `POST /v1/instagram/credentials` of the [REST API](https://rest-api.smsmngr.com/v1) with the `page_id` of the page and with `user_access_token` from Facebook Login or a page access token in `access_token`. We check the token, look up the connected Instagram account and subscribe our Meta app to the webhooks of the page.
+
+      ### 2. Receive messages
+
+      Messages reach the incoming message webhook with `gateway: instagram`: the Instagram-scoped ID of the user (IGSID) is in `sender`, the ID of your Instagram account in `recipient`, story replies, quick replies, postback buttons and reactions in the `instagram` object and attachments in `media`. Shared posts, story mentions and reels carry their type in `unsupported_type` of the `instagram` object.
+
+      Sending messages to Instagram is not available yet.
